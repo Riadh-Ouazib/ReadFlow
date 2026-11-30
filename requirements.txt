@@ -1,0 +1,9 @@
+fastapi
+uvicorn[standard]
+anthropic
+python-dotenv
+pytest
+# Tobii (Python 3.10 recommandé, voir README) :
+# tobii-research
+openai
+wordfreq

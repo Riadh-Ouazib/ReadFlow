@@ -1,0 +1,14 @@
+[
+  {"q": "Dans quelle direction la descente de gradient modifie-t-elle les paramètres ?",
+   "choices": ["Dans la direction du gradient", "Dans la direction opposée au gradient", "Au hasard", "Perpendiculairement au gradient"],
+   "answer": 1},
+  {"q": "Que se passe-t-il si le taux d'apprentissage est trop grand ?",
+   "choices": ["L'algorithme converge très lentement", "Le coût peut osciller, voire diverger", "Le gradient devient nul", "Le modèle devient convexe"],
+   "answer": 1},
+  {"q": "Qu'est-ce qu'un mini-lot ?",
+   "choices": ["Un passage complet sur les données", "Un seul exemple tiré au hasard", "Un petit groupe d'exemples pour estimer le gradient", "Un hyperparamètre de Adam"],
+   "answer": 2},
+  {"q": "Pour une fonction de coût convexe, que peut-on dire d'un minimum local ?",
+   "choices": ["C'est aussi un minimum global", "C'est toujours un point selle", "Il n'existe pas", "Il dépend du taux d'apprentissage"],
+   "answer": 0}
+]

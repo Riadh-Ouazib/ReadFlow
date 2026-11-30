@@ -1,0 +1,14 @@
+[
+  {"q": "Pourquoi les réseaux récurrents se parallélisent-ils mal ?",
+   "choices": ["Ils lisent les mots un par un, de façon séquentielle", "Ils n'ont pas d'état caché", "Ils utilisent trop de têtes d'attention", "Ils n'utilisent pas de softmax"],
+   "answer": 0},
+  {"q": "Pourquoi divise-t-on les scores par la racine carrée de la dimension des clés ?",
+   "choices": ["Pour changer l'ordre des positions", "Pour éviter que la softmax sature et que ses gradients deviennent très faibles", "Pour réduire le nombre de paramètres", "Pour rendre l'attention invariante à l'ordre"],
+   "answer": 1},
+  {"q": "Quel est l'intérêt de l'attention multi-têtes ?",
+   "choices": ["Réduire le coût quadratique", "Supprimer l'encodage positionnel", "Permettre à chaque tête de se spécialiser dans un type de relation", "Remplacer la softmax"],
+   "answer": 2},
+  {"q": "Pourquoi faut-il un encodage positionnel ?",
+   "choices": ["Parce que l'attention est invariante à l'ordre des éléments", "Parce que la softmax ne fonctionne qu'avec des positions", "Pour diminuer le coût de calcul", "Pour normaliser les produits scalaires"],
+   "answer": 0}
+]

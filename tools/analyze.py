@@ -1,0 +1,111 @@
+"""Analyse des journaux de séances (logs/*.jsonl) pour l'évaluation par couches.
+
+    .venv/bin/python tools/analyze.py              # tableau par séance + moyennes par condition
+    .venv/bin/python tools/analyze.py --csv results/sessions.csv
+
+Mesures (Paramythis et al. 2010 : on évalue chaque couche séparément) :
+  - collecte      : % de fixations attribuées à un mot, confiance de ligne, erreur de calibration
+  - détection     : précision / rappel des offres par rapport aux phrases que le lecteur
+                    a lui-même marquées comme difficiles (étiquetage a posteriori)
+  - décision      : offres, taux d'acceptation, refus, ignorées, demandes manuelles
+  - aide          : aides efficaces (le lecteur repart sans revenir sur la phrase), notes 👍/👎
+  - effet global  : durée, score au quiz, NASA-TLX (charge), SUS (utilisabilité)
+"""
+import argparse
+import csv
+import json
+import statistics
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+COLUMNS = ["fichier", "participant", "document", "condition", "duree_s", "progression",
+           "fixations", "pct_attribuees", "conf_ligne", "calib_err_px",
+           "offres", "acceptees", "refusees", "ignorees", "manuelles", "taux_accept",
+           "efficaces", "inefficaces", "utile_oui", "utile_non",
+           "precision", "rappel", "quiz", "tlx", "sus"]
+
+
+def analyze(path: Path) -> dict | None:
+    ev = [json.loads(line) for line in path.open(encoding="utf-8") if line.strip()]
+    if not ev or ev[0]["event"] != "start":
+        return None
+    start = ev[0]
+    by = defaultdict(list)
+    for e in ev:
+        by[e["event"]].append(e)
+    fx = by["fixation"]
+    resp = [e["action"] for e in by["response"]]
+    q = by["questionnaire"][-1] if by["questionnaire"] else {}
+    offered = set(q.get("offered_sentences", [])) or {e["target"]["sent_id"] for e in by["offer"]}
+    labels = set(q.get("difficult_sentences", []))
+    hits = len(offered & labels)
+    confs = [e["conf"] for e in fx if e.get("conf") is not None]
+    end_t = (by["end"][-1]["t"] if by["end"] else ev[-1]["t"])
+    n_off = len(by["offer"])
+
+    def ratio(a, b):
+        return round(a / b, 3) if b else None
+    return {
+        "fichier": path.name,
+        "participant": start.get("user") or path.name.split("_")[0],
+        "document": start.get("doc"), "condition": start.get("mode"),
+        "duree_s": q.get("duration_s") or round(end_t - start["t"], 1),
+        "progression": by["end"][-1].get("progress") if by["end"] else None,
+        "fixations": len(fx),
+        "pct_attribuees": ratio(sum(1 for e in fx if e.get("word_id")), len(fx)),
+        "conf_ligne": round(statistics.mean(confs), 3) if confs else None,
+        "calib_err_px": by["calibration"][-1].get("residual_px") if by["calibration"] else None,
+        "offres": n_off, "acceptees": resp.count("accept"), "refusees": resp.count("reject"),
+        "ignorees": resp.count("ignore"), "manuelles": len(by["manual_request"]),
+        "taux_accept": ratio(resp.count("accept"), n_off),
+        "efficaces": sum(1 for e in by["resolution"] if e["resolved"]),
+        "inefficaces": sum(1 for e in by["resolution"] if not e["resolved"]),
+        "utile_oui": sum(1 for e in by["rating"] if e.get("useful") is True),
+        "utile_non": sum(1 for e in by["rating"] if e.get("useful") is False),
+        "precision": ratio(hits, len(offered)) if labels else None,
+        "rappel": ratio(hits, len(labels)) if labels else None,
+        "quiz": q.get("quiz_score"), "tlx": q.get("tlx_raw"), "sus": q.get("sus_score"),
+    }
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--logs", default=str(ROOT / "logs"))
+    ap.add_argument("--csv", default=None)
+    a = ap.parse_args()
+    rows = [r for p in sorted(Path(a.logs).glob("*.jsonl")) if (r := analyze(p))]
+    if not rows:
+        sys.exit("Aucun journal trouvé.")
+    if a.csv:
+        out = Path(a.csv)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with out.open("w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=COLUMNS)
+            w.writeheader()
+            w.writerows(rows)
+        print(f"{len(rows)} séances -> {out}")
+
+    short = ["participant", "document", "condition", "duree_s", "offres", "taux_accept",
+             "manuelles", "precision", "rappel", "quiz", "tlx", "sus"]
+    fmt = lambda v: "-" if v is None else (f"{v:.2f}" if isinstance(v, float) else str(v))  # noqa: E731
+    print("\n" + " | ".join(short))
+    for r in rows:
+        print(" | ".join(fmt(r[c]) for c in short))
+
+    print("\nMoyennes par condition :")
+    for cond in ("adaptatif", "manuel", "controle"):
+        rs = [r for r in rows if r["condition"] == cond]
+        if not rs:
+            continue
+        parts = []
+        for c in ("duree_s", "offres", "taux_accept", "manuelles", "precision", "rappel", "quiz", "tlx", "sus"):
+            vals = [r[c] for r in rs if r[c] is not None]
+            parts.append(f"{c}={statistics.mean(vals):.2f}" if vals else f"{c}=-")
+        print(f"  {cond:10} (n={len(rs)}) " + "  ".join(parts))
+
+
+if __name__ == "__main__":
+    main()

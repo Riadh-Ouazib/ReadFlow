@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ReadFlow</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Literata:opsz,wght@7..72,400;7..72,600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <!-- ============ Écran de départ ============ -->
+  <section id="setup" class="screen">
+    <div class="setup-card" id="setup-card">
+     <div class="setup-layout">
+     <div class="setup-main">
+      <div class="brand big"><span class="logo" aria-hidden="true"></span>ReadFlow</div>
+      <p class="tagline">Une aide à la lecture qui suit votre regard et apprend ce qui vous aide.</p>
+
+      <div class="form-grid">
+        <label class="field">Identifiant du participant
+          <input id="user" value="test" autocomplete="off">
+        </label>
+        <label class="field">Votre niveau dans le domaine
+          <select id="level">
+            <option value="debutant">Débutant</option>
+            <option value="intermediaire" selected>Intermédiaire</option>
+            <option value="avance">Avancé</option>
+          </select>
+        </label>
+        <label class="field span2">Document
+          <select id="doc"></select>
+        </label>
+      </div>
+
+      <fieldset class="field span2">
+        <legend>Condition</legend>
+        <div class="choice-row" id="mode">
+          <label class="choice"><input type="radio" name="mode" value="adaptatif" checked>
+            <b>Adaptatif</b><small>Aides proposées au bon moment + à la demande</small></label>
+          <label class="choice"><input type="radio" name="mode" value="manuel">
+            <b>Manuel</b><small>Aides seulement à la demande</small></label>
+          <label class="choice"><input type="radio" name="mode" value="controle">
+            <b>Contrôle</b><small>Lecture sans aide</small></label>
+        </div>
+      </fieldset>
+
+      <div class="form-grid">
+        <label class="field">Source du regard
+          <select id="gaze">
+            <option value="mouse">Souris (simulation)</option>
+            <option value="mouse_noisy">Souris + bruit d'eye tracker (test)</option>
+            <option value="relay">Souris via le serveur (test du chemin Tobii)</option>
+            <option value="tobii">Tobii</option>
+          </select>
+        </label>
+        <label class="check"><input type="checkbox" id="calib-check"> Vérifier la calibration (5 points)</label>
+      </div>
+
+      <button id="start" class="btn primary wide">Commencer la lecture</button>
+      <button id="personalize" class="btn ghost wide" aria-expanded="false" aria-controls="onboarding">Indiquer mes préférences (facultatif, 1 min)</button>
+      <p class="hint" id="setup-hint">Avec la souris, suivez le texte avec le pointeur comme avec un doigt.
+        Avec le Tobii, passez le navigateur en plein écran (F11) avant de commencer.</p>
+      <p class="hint small" id="llm-info"></p>
+     </div>
+
+     <!-- Préférences déclarées (facultatif) : s'ouvrent dans la même carte -->
+     <div class="setup-prefs" id="onboarding" hidden>
+      <div class="prefs-head">
+        <h2>Vos préférences</h2>
+        <button class="btn ghost small" id="ob-reset" type="button">Effacer</button>
+      </div>
+      <p class="lead">Un point de départ : ReadFlow les ajustera ensuite d'après votre lecture et vos réactions
+        aux aides. Tout reste modifiable dans l'onglet « Profil ».</p>
+      <div class="ob-block">
+        <div class="ob-title">Les aides qui vous aident le plus</div>
+        <div class="chips" id="ob-like"></div>
+      </div>
+      <div class="ob-block">
+        <div class="ob-title">Celles que vous préférez éviter</div>
+        <div class="chips" id="ob-avoid"></div>
+      </div>
+      <div class="ob-block">
+        <div class="ob-title">À quelle fréquence voulez-vous qu'on vous propose de l'aide ?</div>
+        <div class="segmented" id="ob-frequency">
+          <button data-v="rare">Seulement si je bloque</button><button data-v="normal" class="on">Normalement</button><button data-v="souvent">Souvent</button>
+        </div>
+      </div>
+      <div class="ob-block">
+        <div class="ob-title">Longueur des aides</div>
+        <div class="segmented" id="ob-detail">
+          <button data-v="0">Courte</button><button data-v="1" class="on">Moyenne</button><button data-v="2">Détaillée</button>
+        </div>
+      </div>
+      <div class="ob-block">
+        <div class="ob-title">Laquelle de ces deux aides préférez-vous ?</div>
+        <div id="ob-ab"></div>
+      </div>
+     </div>
+     </div>
+    </div>
+  </section>
+
+
+  <!-- ============ Barre supérieure ============ -->
+  <header id="topbar" hidden>
+    <div class="brand"><span class="logo" aria-hidden="true"></span>ReadFlow</div>
+    <div class="doc-title" id="doc-title"></div>
+    <div class="progress" title="Progression de la lecture"><div id="progress-bar"></div></div>
+    <span class="badge" id="mode-badge"></span>
+    <button class="btn" id="help-here" title="Aide sur le passage que vous regardez (Espace)">
+      <svg viewBox="0 0 24 24" class="ico"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6V14M12 17h.01"/></svg>
+      Aide ici</button>
+    <button class="icon-btn" id="toggle-gaze" title="Afficher le regard (G)" aria-label="Afficher le regard">
+      <svg viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+    </button>
+    <button class="btn primary" id="finish">Terminer la lecture</button>
+  </header>
+
+  <!-- ============ Lecture ============ -->
+  <main id="app" hidden>
+    <div id="reader-wrap"><article id="reader"></article></div>
+    <aside id="panel">
+      <nav class="tabs" role="tablist">
+        <button class="tab active" data-tab="help" role="tab">Aide</button>
+        <button class="tab" data-tab="assistant" role="tab">Assistant</button>
+        <button class="tab" data-tab="history" role="tab">Historique <span class="count" id="history-count">0</span></button>
+        <button class="tab" data-tab="profile" role="tab">Profil</button>
+      </nav>
+
+      <section class="pane active" id="pane-help">
+        <div id="help-empty" class="empty">
+          <div class="empty-icon" aria-hidden="true"></div>
+          <p>Lisez normalement. Si un passage semble vous poser problème, une aide vous sera
+            proposée discrètement dans la marge.</p>
+          <ul class="shortcuts">
+            <li><kbd>Espace</kbd> ou <b>Aide ici</b> : aide sur ce que vous regardez</li>
+            <li><kbd>Double-clic</kbd> sur un mot : définition</li>
+            <li><kbd>Sélection</kbd> : définir, expliquer, demander à l'assistant</li>
+            <li><kbd>Sélection</kbd> + <kbd>H</kbd> : explication</li>
+            <li><kbd>Échap</kbd> : fermer l'aide</li>
+          </ul>
+        </div>
+        <article id="help-card" class="help-card" hidden>
+          <header>
+            <span class="chip" id="help-kind"></span>
+            <button class="icon-btn small" id="help-close" title="Fermer (Échap)" aria-label="Fermer">
+              <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+          </header>
+          <blockquote id="help-target"></blockquote>
+          <div id="help-content"></div>
+          <footer id="help-feedback">
+            <span class="muted">Utile ?</span>
+            <button class="pill" data-useful="true" title="Utile">👍</button>
+            <button class="pill" data-useful="false" title="Pas utile">👎</button>
+            <span class="sep"></span>
+            <button class="pill" data-length="plus_court">Plus court</button>
+            <button class="pill" data-length="plus_detaille">Plus détaillé</button>
+          </footer>
+        </article>
+      </section>
+
+      <section class="pane chat" id="pane-assistant">
+        <div class="chat-focus" id="chat-focus"><span class="muted small">Vous regardez :</span>
+          <span id="chat-focus-text">—</span></div>
+        <div id="chat-log">
+          <p class="empty small" id="chat-empty">Posez une question sur le texte. L'assistant sait quel passage
+            vous regardez : vous pouvez écrire simplement « je ne comprends pas ça ».</p>
+        </div>
+        <div class="suggestions" id="chat-suggest">
+          <button class="pill">Je ne comprends pas ce passage</button>
+          <button class="pill">Donne-moi un exemple</button>
+          <button class="pill">Explique plus simplement</button>
+          <button class="pill">Quel lien avec ce qui précède ?</button>
+        </div>
+        <div class="chat-selection" id="chat-selection" hidden><span id="chat-selection-text"></span>
+          <button class="icon-btn small" id="chat-selection-clear" aria-label="Retirer">×</button></div>
+        <form id="chat-form">
+          <textarea id="chat-input" rows="2" placeholder="Votre question… (Entrée pour envoyer)"></textarea>
+          <button class="btn primary" type="submit">Envoyer</button>
+        </form>
+      </section>
+
+      <section class="pane" id="pane-history">
+        <p class="empty small" id="history-empty">Les aides reçues pendant cette lecture apparaîtront ici.</p>
+        <ol id="history"></ol>
+      </section>
+
+      <section class="pane" id="pane-profile">
+        <p class="muted small">Ce que ReadFlow a appris sur vous. Vous pouvez tout corriger.</p>
+        <div class="setting">
+          <div class="setting-head"><span>Fréquence des aides</span><span class="muted small" id="freq-label"></span></div>
+          <input type="range" id="p-frequency" min="0" max="1" step="0.05">
+          <div class="range-ends"><span>Moins</span><span>Plus</span></div>
+        </div>
+        <div class="setting">
+          <div class="setting-head"><span>Longueur des aides</span></div>
+          <div class="segmented" id="p-detail">
+            <button data-v="0">Courte</button><button data-v="1">Moyenne</button><button data-v="2">Détaillée</button>
+          </div>
+        </div>
+        <div class="setting">
+          <div class="setting-head"><span>Mon niveau</span></div>
+          <div class="segmented" id="p-level">
+            <button data-v="debutant">Débutant</button><button data-v="intermediaire">Intermédiaire</button><button data-v="avance">Avancé</button>
+          </div>
+        </div>
+        <div class="setting">
+          <div class="setting-head"><span>Types d'aide</span><span class="muted small">utilité estimée</span></div>
+          <ul id="p-kinds"></ul>
+        </div>
+        <div class="setting">
+          <div class="setting-head"><span>Termes acquis</span><span class="muted small">plus redéfinis automatiquement</span></div>
+          <div id="p-terms" class="terms"></div>
+        </div>
+        <div class="stats" id="p-stats"></div>
+        <div class="setting" id="p-declared-wrap" hidden>
+          <div class="setting-head"><span>Déclaré vs observé</span></div>
+          <div id="p-declared" class="small"></div>
+        </div>
+        <details class="tech">
+          <summary>Détails techniques</summary>
+          <pre id="p-tech"></pre>
+        </details>
+        <button class="btn ghost small" id="p-reset">Réinitialiser mon profil</button>
+      </section>
+    </aside>
+  </main>
+
+  <!-- ============ Étiquetage a posteriori ============ -->
+  <div id="label-banner" hidden>
+    <div>
+      <b>Dernière étape de lecture.</b> Cliquez sur les phrases qui vous ont posé difficulté
+      (même si aucune aide n'a été proposée), puis continuez.
+    </div>
+    <button class="btn primary" id="label-done">Continuer</button>
+  </div>
+
+  <!-- ============ Questionnaires de fin ============ -->
+  <section id="finish-flow" class="screen" hidden>
+    <div class="flow-card">
+      <div class="steps" id="steps"></div>
+      <div id="flow-body"></div>
+      <div class="flow-actions">
+        <button class="btn primary" id="flow-next">Suivant</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ Vérification de la calibration ============ -->
+  <section id="calib" hidden>
+    <div id="calib-target" hidden></div>
+    <div id="calib-box">
+      <h2>Vérification de la calibration</h2>
+      <p id="calib-msg"></p>
+      <div id="calib-result" hidden>
+        <label class="check"><input type="checkbox" id="calib-correct" checked> Corriger le décalage mesuré</label>
+        <div class="row">
+          <button class="btn ghost" id="calib-retry">Recommencer</button>
+          <button class="btn primary" id="calib-ok">Commencer la lecture</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- barre d'actions sur une sélection -->
+  <div id="sel-bar" hidden>
+    <button data-act="definition">Définir</button>
+    <button data-act="explication">Expliquer</button>
+    <button data-act="exemple">Exemple</button>
+    <button data-act="ask">Demander…</button>
+  </div>
+
+  <!-- panneau caché de réglages (URL ?debug=1, touche D) -->
+  <div id="debug-panel" hidden>
+    <div class="dp-head"><b>Réglages de test</b><span class="muted small">touche D</span></div>
+    <label>Délai entre aides (s)<input type="number" step="1" min="0" data-set="cooldown"></label>
+    <label>Échauffement (s)<input type="number" step="1" min="0" data-set="warmup"></label>
+    <label>Attente en fin de phrase (s)<input type="number" step="0.5" min="0" data-set="pending"></label>
+    <label>Coût d'interruption C<input type="number" step="0.01" min="0.05" max="0.9" data-set="cost"></label>
+    <button class="btn small" id="dp-apply">Appliquer</button>
+    <button class="btn small" id="dp-wizard">Simuler une difficulté (W)</button>
+    <div class="muted small" id="dp-info"></div>
+  </div>
+
+  <div id="gaze-dot" hidden></div>
+  <div id="toast" hidden></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
