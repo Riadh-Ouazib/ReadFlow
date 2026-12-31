@@ -27,25 +27,25 @@ couple          4     2.9        90%     38%     62%        75%        23%      
 couple          5     3.3        82%     38%     55%        64%        16%       1.6
 couple          6     3.1        88%     40%     66%        75%        21%       1.4
 couple     toutes     2.5        85%     40%     57%        70%        20%       1.1
-thompson        1     1.5        83%     42%     35%        68%        24%       0.6
-thompson        2     1.7        88%     37%     37%        62%        17%       0.8
-thompson        3     1.2        91%     31%     49%        71%        12%       0.7
-thompson        4     2.2        93%     31%     48%        77%        17%       1.4
-thompson        5     2.4        94%     31%     50%        68%        14%       1.6
-thompson        6     2.1        88%     28%     59%        83%        21%       1.5
-thompson   toutes     1.9        90%     32%     47%        72%        17%       1.1
+thompson        1     1.6        82%     42%     35%        68%        25%       0.5
+thompson        2     1.8        88%     37%     39%        63%        17%       0.8
+thompson        3     1.3        92%     31%     45%        67%        12%       0.7
+thompson        4     2.2        94%     31%     47%        77%        20%       1.5
+thompson        5     2.5        94%     32%     49%        68%        15%       1.6
+thompson        6     2.3        87%     31%     57%        83%        19%       1.4
+thompson   toutes     1.9        90%     33%     47%        72%        18%       1.1
 lecteur         1     1.8        78%     47%     30%        63%         0%       0.6
-lecteur         2     2.3        86%     44%     27%        58%         0%       1.0
-lecteur         3     1.4        87%     32%     21%        66%         0%       0.8
-lecteur         4     2.1        95%     30%     35%        71%         0%       1.3
-lecteur         5     2.1        85%     25%     33%        62%         0%       1.5
-lecteur         6     1.9        94%     25%     39%        70%         0%       1.8
-lecteur    toutes     1.9        88%     32%     31%        65%         0%       1.2
+lecteur         2     2.3        85%     43%     28%        60%         0%       1.0
+lecteur         3     1.4        88%     31%     20%        63%         0%       0.8
+lecteur         4     2.1        94%     29%     35%        72%         0%       1.4
+lecteur         5     2.1        85%     26%     32%        68%         0%       1.5
+lecteur         6     1.9        94%     25%     38%        71%         0%       1.8
+lecteur    toutes     1.9        87%     31%     31%        66%         0%       1.2
 fixe            1     1.8        77%     47%     44%        69%        27%       0.6
 fixe            2     2.6        76%     46%     43%        62%        16%       1.0
 fixe            3     1.9        72%     38%     41%        63%        20%       0.7
 fixe            4     3.7        79%     44%     49%        73%        21%       1.4
-fixe            5     4.1        74%     42%     47%        68%        19%       1.4
+fixe            5     4.1        74%     42%     47%        68%        18%       1.4
 fixe            6     3.8        84%     45%     47%        74%        20%       1.4
 fixe       toutes     3.0        77%     44%     46%        69%        20%       1.1
 regard          1     1.7        82%     48%     47%        72%        26%       0.6
@@ -65,7 +65,7 @@ Les séances portent sur des textes différents : on compare les politiques entr
 qu'une séance à la suivante.
 
 1. **Apprendre par couple sert à quelque chose.** La part d'aides utiles passe de 45 % à la 1re séance à 66 % à la
-   6e. La table fixe reste à 47 %, et la préférence par lecteur seul à 39 %.
+   6e. La table fixe reste à 47 %, et la préférence par lecteur seul à 38 %.
 2. **La situation est reconnue 7 fois sur 10.** Dans une offre sur cinq, deux situations sont à égalité et le lecteur tranche.
 3. **Prendre la meilleure aide fait mieux que tirer au sort** (57 % contre 47 %) : avec si peu d'offres par séance,
    chaque essai au hasard coûte cher.

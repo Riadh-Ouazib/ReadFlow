@@ -144,7 +144,7 @@ Deux autres enseignements :
 |---|---|---|---|---|
 | **ReadFlow** : situation et lecteur | 85 % | 40 % | 70 % | **57 %** |
 | Table fixe, sans apprentissage | 77 % | 44 % | 69 % | 46 % |
-| Préférence du lecteur seule | 88 % | 32 % | 65 % | 31 % |
+| Préférence du lecteur seule | 87 % | 31 % | 66 % | 31 % |
 
 ![Apprentissage sur six séances](images/eval-apprentissage.png)
 
