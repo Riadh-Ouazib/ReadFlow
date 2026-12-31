@@ -65,7 +65,7 @@ pas », jamais « il n'y a pas d'effet ».
 1. Lecteur : `P01`, `P02`… (jamais un prénom).
 2. Demander : « Quel est votre niveau en biologie / économie / géologie ? » et régler **Votre niveau dans ce domaine**.
 3. Régler la **condition** et la **source du regard**. Pause : « Jamais ».
-4. Cocher **Vérifier la calibration**. Si l'erreur dépasse un demi-interligne, recommencer ; au troisième échec, voir § 7.
+4. Cocher **Vérifier la calibration**. Viser 0,3 interligne. Au-dessus de 0,5, recommencer : une alerte sur cinq ou plus serait fausse ou perdue ([mesure](../../experiences/robustesse/README.md)). Au troisième échec, voir § 7.
 
 ## 5. Consignes, à lire mot à mot
 

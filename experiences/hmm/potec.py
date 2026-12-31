@@ -158,15 +158,20 @@ def _kind(r: dict) -> str:
     return "expert" if r["level_of_studies_numeric"] == "1" else "débutant"
 
 
+def trials_of(paths: list[Path]) -> list[dict]:
+    """Les lectures d'une personne dans l'ordre, avec leurs fixations [(rang du mot, durée en ms)]."""
+    trials = sorted((_rows(p) for p in paths), key=lambda rows: int(rows[0]["trial"]))
+    return [{"reader": rows[0]["reader_id"], "text": rows[0]["text_id"], "first": rows[0],
+             "fix": [(int(r["word_index_in_text"]) - 1, float(r["fixation_duration"])) for r in rows
+                     if r["word_index_in_text"].isdigit()]} for rows in trials]
+
+
 def read_reader(texts: dict, paths: list[Path]) -> list[dict]:
     """Toutes les lectures d'une personne, dans l'ordre où elle les a faites : sa vitesse passe d'un texte à
     l'autre, comme dans son profil ReadFlow."""
-    trials = sorted((_rows(p) for p in paths), key=lambda rows: int(rows[0]["trial"]))
     out, speeds = [], []
-    for rows in trials:
-        first = rows[0]
-        fix = [(int(r["word_index_in_text"]) - 1, float(r["fixation_duration"])) for r in rows
-               if r["word_index_in_text"].isdigit()]
+    for t in trials_of(paths):
+        first, fix = t["first"], t["fix"]
         reading = {k: sum(s[k] for s in speeds) / len(speeds) for k in ("ms_per_unit", "fix_ms")} if speeds else None
         trial = read_trial(texts[first["text_id"]], fix, reading)
         if trial["speed"]:

@@ -56,7 +56,7 @@ Un système qui n'utiliserait que le texte donnerait la même aide aux deux. Un 
 | 4. Mot | Mot le plus proche sur cette ligne | tolérance de 40 px sur les côtés |
 | 5. Mouvement | Avance, relecture (recul d'au moins 3 mots), retour à la ligne, saut de bloc | le retour à la ligne n'est pas une relecture |
 
-L'étape 3 est la plus fragile : une erreur d'une ligne invente une fausse relecture. Nous préférons perdre une fixation que la compter au mauvais endroit. Avant de lire, une vérification en 5 points mesure l'erreur en interlignes et corrige le décalage moyen.
+L'étape 3 est la plus fragile : une erreur d'une ligne invente une fausse relecture. Nous préférons perdre une fixation que la compter au mauvais endroit. Avant de lire, une vérification en 5 points mesure l'erreur en interlignes et corrige le décalage moyen. Au-delà d'un demi-interligne, on recommence (mesure au § 7.2).
 
 Autres traces enregistrées : clics, sélections, aides demandées, réponses aux offres, passages marqués « à revoir », réponses aux questions, changements de diapo.
 
@@ -303,6 +303,7 @@ Avec neuf personnes, seuls de gros effets seraient visibles. L'étude est **expl
 | Simulation, 120 lecteurs × 6 séances | Aides utiles : 45 % à la 1re séance, 66 % à la 6e. Bonne situation dans 70 % des cas | Le mécanisme apprend. Rien sur de vrais lecteurs : ils suivent nos hypothèses |
 | P sur de vrais regards (PoTeC) | Phrases relues ensuite : 5 % quand P < 0,1, 13 % quand P ≥ 0,9 | P va dans le bon sens, mais le signal est faible |
 | Termes de spécialité (PoTeC) | Un lecteur d'une autre discipline y passe plus de temps que prévu, même à longueur et fréquence égales : + 0,49 [0,30 ; 0,70] | Justifie de tenir compte de ce que *ce* lecteur connaît |
+| Regard imprécis : erreur ajoutée à 300 vraies lectures | Au moins 80 % des alertes restent les mêmes jusqu'à 0,3 interligne de tremblement et 0,5 de décalage | Dit quelle calibration accepter. L'erreur est simulée, l'appareil n'est pas encore testé ([détails](../experiences/robustesse/README.md)) |
 | Temps de calcul | 0,06 ms par décision. Contenu de l'aide : 0,6 à 2,1 s | Compatible avec une lecture en direct |
 
 ## 8. Avancement, risques, éthique
