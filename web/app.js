@@ -405,7 +405,7 @@ function flushFixation() {
   }
   const cur = layout.pos.get(a.word.id);
   const move = Gaze.classifyMove(lastFix, cur, slides);
-  lastFix = { ...cur, move };
+  lastFix = { ...cur, move, front: Math.max(lastFix?.front ?? 0, cur.line) };
   el.classList.add("current");
   const sid = words.get(a.word.id).sent;
   if (sid !== currentSent) {
@@ -456,11 +456,11 @@ function onServerMessage(m) {
 // ---------------------------------------------------------------- étape 1 : indice discret
 // La marge des indices et des offres : celle du texte, ou le côté de la diapo.
 const margin = () => $("stage") ?? $("reader");
-function placeInMargin(item, sent, height) {
+function placeInMargin(item, sent) {
   const box = margin();
   const top = sent.getBoundingClientRect().top - box.getBoundingClientRect().top;
-  item.style.top = Math.max(0, slides ? Math.min(top, box.clientHeight - height) : top) + "px";
   box.appendChild(item);
+  item.style.top = Math.max(0, slides ? Math.min(top, box.clientHeight - item.offsetHeight) : top) + "px";
 }
 function showHint(sid) {
   const sent = document.querySelector(`.sent[data-s="${sid}"]`);
@@ -470,7 +470,7 @@ function showHint(sid) {
   d.className = "hint-dot"; d.dataset.hint = sid;
   d.title = "Ce passage semble difficile : cliquer pour obtenir une aide";
   d.onclick = () => { send({ type: "hint_click", sent_id: sid }); clearHint(sid); };
-  placeInMargin(d, sent, 14);
+  placeInMargin(d, sent);
   const from = fixSentAt;
   requestAnimationFrame(() => send({ type: "hint_shown", sent_id: sid, latency_ms: Math.round(performance.now() - from) }));
 }
@@ -482,20 +482,30 @@ function clearHint(sid) {
 // ---------------------------------------------------------------- étape 2 : offre dans la marge
 const BULB = `<svg viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.4 1 1.1 1 1.8V16h5v-.3c0-.7.4-1.4 1-1.8A6 6 0 0 0 12 3z"/></svg>`;
 
+// Ce sur quoi porte une aide : le terme, la phrase ou tout le passage.
+const nbsp = (s) => s.replace(/« /g, "«\u00a0").replace(/ »/g, "\u00a0»");      // « mot » jamais coupé en fin de ligne
+const aboutText = (o) => o.term ? `« ${o.term} »` : o.target.level === "paragraph" ? (slides ? "cette diapo" : "ce paragraphe")
+                                                                                   : slides ? "ce passage" : "cette phrase";
+
 function showOffer(m) {
   const sent = document.querySelector(`.sent[data-s="${m.target.sent_id}"]`);
   if (!sent || !reading) return send({ type: "help_response", help_id: m.help_id, action: "ignore", seen: false });
   sent.classList.add("offered");
-  const what = m.term ? `« ${m.term} »` : m.target.level === "paragraph" ? (slides ? "cette diapo" : "ce paragraphe")
-                                                                          : slides ? "ce passage" : "cette phrase";
   const el = document.createElement("div");
   el.className = "offer";
-  el.innerHTML = `<div class="o-head">${BULB}<span>${esc(m.label)} ?</span></div>
-    <div class="o-sub" title="${esc(what)}">pour ${esc(what)}</div>
-    <div class="o-actions"><button class="yes" data-a="accept">Voir</button>
-    <button data-a="reject">Non</button></div>
-    <div class="o-timer" style="animation-duration:${OFFER_TIMEOUT_MS}ms"></div>`;
-  placeInMargin(el, sent, 112);
+  // Deux causes possibles : un bouton pour chacune, et c'est le lecteur qui dit laquelle est la bonne.
+  const two = m.other && [m, m.other].map((o, i) =>
+    `<button class="yes" data-a="accept"${i ? " data-other" : ""}><b>${esc(o.label)}</b><span>${esc(aboutText(o))}</span></button>`);
+  el.innerHTML = (two
+    ? `<div class="o-head">${BULB}<span>Besoin d'aide ?</span></div>
+       <div class="o-actions two">${two.join("")}<button data-a="reject">Non</button></div>`
+    : `<div class="o-head">${BULB}<span>${esc(m.label)} ?</span></div>
+       <div class="o-sub" title="${esc(aboutText(m))}">pour ${esc(aboutText(m))}</div>
+       <div class="o-actions"><button class="yes" data-a="accept">Voir</button><button data-a="reject">Non</button></div>`)
+    + `<button class="o-why" aria-expanded="false">Pourquoi ?</button>
+       <p class="o-reason" hidden>${esc(nbsp([m, ...(m.other ? [m.other] : [])].map(o => o.why).join(" ")))}</p>
+       <div class="o-timer" style="animation-duration:${OFFER_TIMEOUT_MS}ms"></div>`;
+  placeInMargin(el, sent);
 
   // Une offre restée hors de l'écran ne dit rien sur les goûts du lecteur : on mesure si elle a été visible.
   let shownMs = 0, shownSince = null;
@@ -506,18 +516,24 @@ function showOffer(m) {
   const watch = new IntersectionObserver(es => count(es[es.length - 1].isIntersecting), { threshold: .5 });
   watch.observe(el);
 
-  const close = (action) => {
+  const close = (action, other = false) => {
     if (el.dataset.done) return;
     el.dataset.done = "1";
     clearTimeout(timer);
     watch.disconnect(); count(false);
-    send({ type: "help_response", help_id: m.help_id, action, seen: action !== "ignore" || shownMs >= OFFER_SEEN_MS });
+    send({ type: "help_response", help_id: m.help_id, action, other, seen: action !== "ignore" || shownMs >= OFFER_SEEN_MS });
     sent.classList.remove("offered");
     el.classList.add("leaving");
     setTimeout(() => el.remove(), 400);
   };
-  el.querySelectorAll("button").forEach(b => b.onclick = () => close(b.dataset.a));
-  const timer = setTimeout(() => close("ignore"), OFFER_TIMEOUT_MS);
+  el.querySelectorAll("[data-a]").forEach(b => b.onclick = () => close(b.dataset.a, "other" in b.dataset));
+  let timer = setTimeout(() => close("ignore"), OFFER_TIMEOUT_MS);
+  el.querySelector(".o-why").onclick = (e) => {       // lire la raison prend du temps : le délai repart
+    e.target.setAttribute("aria-expanded", "true"); e.target.hidden = true;
+    el.querySelector(".o-reason").hidden = false;
+    clearTimeout(timer); timer = setTimeout(() => close("ignore"), OFFER_TIMEOUT_MS);
+    const bar = el.querySelector(".o-timer"); bar.replaceWith(bar.cloneNode());
+  };
   el._close = close;
 }
 
@@ -546,6 +562,8 @@ function showHelp(m, content) {
   const t = m.target, text = targetText(t);
   const word = t.word_id && words.get(t.word_id)?.text.replace(/^[«("'’]+|[.,;:!?)»"]+$/g, "");
   $("help-target").textContent = word ? `« ${word} » — ${text.slice(0, 160)}${text.length > 160 ? "…" : ""}` : text.slice(0, 260);
+  $("help-why").hidden = !m.why;
+  $("help-why-text").textContent = nbsp(m.why ?? "");
   shownTarget = t;
   highlightTarget();
 
@@ -632,12 +650,11 @@ function renderProfile(p) {
   $("freq-label").textContent = `seuil de difficulté ≈ ${Math.round(Math.min(1, p.threshold) * 100)} %`;
   document.querySelectorAll("#p-detail button").forEach(b => b.classList.toggle("on", +b.dataset.v === p.detail));
   document.querySelectorAll("#p-level button").forEach(b => b.classList.toggle("on", b.dataset.v === p.level));
-  $("p-kinds").innerHTML = Object.entries(p.prefs).map(([k, v]) => {
-    const off = p.disabled.includes(k);
-    return `<li class="${off ? "off" : ""}"><input type="checkbox" data-k="${k}" ${off ? "" : "checked"}
-      title="Activer / désactiver"><span>${esc(p.labels[k])}</span>
-      <div class="bar"><i style="width:${Math.round(v * 100)}%"></i></div><span class="muted">${Math.round(v * 100)}%</span></li>`;
-  }).join("");
+  $("p-situations").innerHTML = p.situations.map(s => `<li><b>${esc(s.label)}</b>${Object.entries(s.helps).map(([k, v]) =>
+    `<div class="p-help ${k === s.best ? "best" : ""} ${p.disabled.includes(k) ? "off" : ""}"><span>${esc(p.labels[k])}</span>
+      <div class="bar"><i style="width:${Math.round(v * 100)}%"></i></div><span class="muted">${Math.round(v * 100)}%</span></div>`).join("")}</li>`).join("");
+  $("p-kinds").innerHTML = Object.entries(p.labels).map(([k, name]) =>
+    `<label><input type="checkbox" data-k="${k}" ${p.disabled.includes(k) ? "" : "checked"}>${esc(name)}</label>`).join("");
   $("p-terms").innerHTML = p.known_terms.length
     ? p.known_terms.map(t => `<span class="term">${esc(t)}<button data-t="${esc(t)}" title="Oublier ce terme">×</button></span>`).join("")
     : `<span class="muted small">Aucun pour l'instant.</span>`;
@@ -647,7 +664,7 @@ function renderProfile(p) {
     .map(([l, v]) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`).join("");
   const r = p.requests;
   $("p-tech").textContent =
-    `coût d'interruption C = ${p.interrupt_cost}\nrègle : P × B(type) ≥ C, avec P = (1−α)·P(difficulté) + α·P(demande)\n` +
+    `coût d'interruption C = ${p.interrupt_cost}\nrègle : P × B(situation, aide) ≥ C, avec P = (1−α)·P(difficulté) + α·P(demande)\n` +
     `délai min. entre aides = ${p.cooldown_s} s\ndétecteur = ${JSON.stringify(p.detector)}\n` +
     `prédicteur de demandes : modèle commun « ${r.source} »${r.auc ? ` (AUC ${r.auc})` : ""}, ` +
     `${r.n_pos} demandes apprises, α = ${r.alpha}\n` +
@@ -957,7 +974,7 @@ $("chat-suggest").onclick = (e) => { const b = e.target.closest("button"); if (b
 
 // ================================================================ accueil facultatif
 const KIND_NAMES = { definition: "Définitions", reformulation: "Reformulations", explication: "Explications",
-                     exemple: "Exemples", resume: "Résumés", mots_cles: "Mots-clés" };
+                     exemple: "Exemples", rappel: "Rappels du lien", resume: "Résumés", mots_cles: "Mots-clés" };
 // Paires statiques (aucun appel au LLM) : deux façons d'aider sur le même passage.
 const AB_PAIRS = [
   { ctx: "« Le taux d'apprentissage est un hyperparamètre. »",

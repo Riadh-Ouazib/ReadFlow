@@ -1,12 +1,15 @@
 """BOUCLE LONGUE : profil du lecteur, mis à jour après chaque aide et chaque séance.
 
 Ce qui est appris (sauvegardé dans profiles/<user>.json) :
-  1. BÉNÉFICE par type d'aide B(k) : une loi Beta(a, b) par type.
+  1. BÉNÉFICE B(s, k) de l'aide k dans la situation s (situation.py) : une loi Beta(a, b) par couple.
+     Au départ, l'aide conseillée pour la situation vaut 0,60, la deuxième 0,50, les autres 0,40.
      accepter -> a += 1 ; refuser -> b += 1 ; ignorer -> b += 0.5.
      Une offre jamais VUE (hors de l'écran) n'apprend rien : ce n'est pas un refus.
-     Le choix du type se fait par échantillonnage de Thompson.
+     On propose l'aide qui a le meilleur B dans la situation. Après deux refus, la deuxième passe
+     devant ; si elle est refusée aussi, plus aucun B n'atteint le coût et le système se tait.
   2. COÛT D'INTERRUPTION C (Horvitz 1999 ; PRISM 2026). On propose une aide si
-         P(difficulté) × B(k) ≥ C
+         P(difficulté) × B(s, k) ≥ C
+     Au départ C = 0,42 : il faut P ≥ 0,70 pour l'aide conseillée, 0,84 pour la deuxième.
      C augmente après des refus (le lecteur n'aime pas être interrompu) et
      diminue après des demandes manuelles (le système a raté une difficulté).
   3. RÉCOMPENSE NON DÉTOURNABLE : l'acceptation seule pousserait à proposer des
@@ -20,7 +23,7 @@ Ce qui est appris (sauvegardé dans profiles/<user>.json) :
      terme. Une définition acceptée fait monter P(connu) ; un terme connu n'est
      plus redéfini automatiquement. Le redemander fait redescendre P(connu).
   6. NIVEAU DE DÉTAIL (0 court, 1 moyen, 2 détaillé) envoyé au LLM.
-  7. DÉTECTEUR personnalisé : poids du score corrigés par régression logistique
+  7. DÉTECTEUR personnalisé : poids du score (regard et texte) corrigés par régression logistique
      en ligne (aide acceptée/demandée = vraie difficulté, refusée = fausse alerte ;
      passage marqué « difficile » par le lecteur = vraie difficulté, poids 0,5).
   8. PROFIL OUVERT (Bull & Kay) : le lecteur voit tout cela et peut le corriger.
@@ -32,20 +35,23 @@ Ce qui est appris (sauvegardé dans profiles/<user>.json) :
      « déclaré » et « observé ».
 """
 import json
-import math
-import random
 import time
 from pathlib import Path
 
-KINDS = ["definition", "reformulation", "explication", "exemple", "resume", "mots_cles"]
+from .difficulty import WEIGHTS, logit, sigmoid
+from .situation import HELPS, LABELS
+
 KIND_LABELS = {
     "definition": "Définition", "reformulation": "Reformulation",
     "explication": "Explication", "exemple": "Exemple",
-    "resume": "Résumé", "mots_cles": "Mots-clés",
+    "rappel": "Rappel du lien", "resume": "Résumé", "mots_cles": "Mots-clés",
 }
+KINDS = list(KIND_LABELS)
 LEVELS = ["debutant", "intermediaire", "avance"]
 
 COST_RANGE = (0.15, 0.60)
+START_COST = {"rare": 0.50, "normal": 0.42, "souvent": 0.30}      # fréquence d'aide déclarée
+OLD_COST_SCALE = 1.2     # anciens profils : le bénéfice de départ était 0,50, il est maintenant 0,60
 COOLDOWN_RANGE = (15.0, 120.0)
 LEARNING_RATE = 0.05     # assez lent : un refus isolé ne doit pas "éteindre" le détecteur
 BKT_PRIOR, BKT_LEARN, BKT_FORGET, KNOWN = 0.1, 0.75, 0.3, 0.7
@@ -53,16 +59,20 @@ LABEL_WEIGHT = 0.5       # passage marqué par le lecteur : fiable, mais moins d
 READING_MEMORY = 30      # poids maximum des séances passées dans la vitesse de lecture
 
 
+def default_helps() -> dict:
+    return {s: {k: {"a": a, "b": b} for k, (a, b) in helps.items()} for s, helps in HELPS.items()}
+
+
 def default_profile(user: str) -> dict:
     return {
         "user": user,
         "level": "intermediaire",
-        "help_prefs": {k: {"a": 1.0, "b": 1.0} for k in KINDS},
+        "help_by_situation": default_helps(),      # situation -> aide -> Beta(a, b)
         "disabled": [],            # types d'aide désactivés par le lecteur (profil ouvert)
         "detail": 1,
-        "interrupt_cost": 0.35,    # C : avec B = 0.5 au départ, il faut P(diff) ≥ 0.70
+        "interrupt_cost": START_COST["normal"],
         "cooldown_s": 40.0,
-        "detector": {"bias": -3.0, "w_time": 1.5, "w_reg": 0.9, "w_long": 0.6},
+        "detector": default_detector(),
         "terms": {},               # terme -> P(connu)
         "recent": [],              # 1 = aide acceptée, 0 = refusée/ignorée (10 dernières)
         "quiz_history": [],
@@ -74,6 +84,10 @@ def default_profile(user: str) -> dict:
         "courses": {},             # cours -> default_course()
         "reading": {},             # vitesse de lecture, par source de regard et type d'affichage
     }
+
+
+def default_detector() -> dict:
+    return {"bias": -3.0, "w_time": 1.5, "w_reg": 0.9, "w_long": 0.6, "w_term": 0.7, "w_complex": 0.4}
 
 
 def default_course() -> dict:
@@ -116,9 +130,16 @@ class Profile:
             if "interrupt_cost" not in old and "threshold" in old:
                 old["interrupt_cost"] = _clip(old["threshold"] * 0.5, *COST_RANGE)
             old.pop("threshold", None)
+            if "help_by_situation" not in old:     # préférences par type seul : les situations manquaient
+                old.pop("help_prefs", None)
+                if "interrupt_cost" in old:
+                    old["interrupt_cost"] = _clip(round(old["interrupt_cost"] * OLD_COST_SCALE, 4), *COST_RANGE)
+            old["help_by_situation"] = {s: {**helps, **old.get("help_by_situation", {}).get(s, {})}
+                                        for s, helps in default_helps().items()}
+            old["detector"] = {**default_detector(), **old.get("detector", {})}
             for k, v in default_profile(user)["counts"].items():
                 old.setdefault("counts", {}).setdefault(k, v)
-            old.setdefault("behavior", default_profile(user)["behavior"])
+            old["behavior"] = {**default_profile(user)["behavior"], **old.get("behavior", {})}
             data.update(old)
         return data
 
@@ -174,26 +195,17 @@ class Profile:
 
     @property
     def threshold(self) -> float:
-        """Seuil de difficulté équivalent pour le type d'aide moyen (affichage)."""
-        return self.cost / 0.5
+        """Seuil de difficulté équivalent pour une aide conseillée jamais essayée (affichage)."""
+        return self.cost / 0.6
 
-    def benefit(self, kind: str) -> float:
-        p = self.data["help_prefs"][kind]
+    def benefit(self, situation: str, kind: str) -> float:
+        p = self.data["help_by_situation"][situation][kind]
         return p["a"] / (p["a"] + p["b"])
 
-    def enabled(self, candidates: list[str]) -> list[str]:
-        return [k for k in candidates if k not in self.data["disabled"]]
-
-    def choose_kind(self, candidates: list[str]) -> str | None:
-        prefs = self.data["help_prefs"]
-        cands = self.enabled(candidates)
-        if not cands:
-            return None
-        return max(cands, key=lambda k: random.betavariate(prefs[k]["a"], prefs[k]["b"]))
-
-    def best_kind(self, candidates: list[str]) -> str:
-        cands = self.enabled(candidates) or candidates
-        return max(cands, key=self.benefit)
+    def best_help(self, situation: str) -> str | None:
+        """L'aide qui réussit le mieux à CE lecteur dans CETTE situation (None si toutes sont désactivées)."""
+        kinds = [k for k in HELPS[situation] if k not in self.data["disabled"]]
+        return max(kinds, key=lambda k: self.benefit(situation, k)) if kinds else None
 
     def knows(self, term: str) -> bool:
         return self.terms.get(term.lower(), BKT_PRIOR) >= KNOWN
@@ -202,14 +214,14 @@ class Profile:
     def on_offer(self):
         self.data["counts"]["offers"] += 1
 
-    def on_outcome(self, kind: str, outcome: str, features: dict | None, term: str | None = None,
-                   seen: bool = True):
+    def on_outcome(self, situation: str, kind: str, outcome: str, features: dict | None,
+                   term: str | None = None, seen: bool = True):
         """outcome ∈ {accept, reject, ignore}"""
         if outcome == "ignore" and not seen:
             self.data["counts"]["unseen"] += 1
             self.save()
             return
-        pref = self.data["help_prefs"][kind]
+        pref = self.data["help_by_situation"][situation][kind]
         c = self.data["counts"]
         if outcome == "accept":
             pref["a"] += 1; c["accepted"] += 1; label, weight = 1, 1.0
@@ -228,31 +240,29 @@ class Profile:
         self._adapt_frequency()
         self.save()
 
-    def on_resolution(self, kind: str, resolved: bool):
+    def on_resolution(self, situation: str, kind: str, resolved: bool):
         """Signal de compréhension après une aide acceptée."""
-        if resolved:
-            self.data["help_prefs"][kind]["a"] += 0.5
-            self.data["counts"]["resolved"] += 1
-        else:
-            self.data["help_prefs"][kind]["b"] += 0.5
-            self.data["counts"]["unresolved"] += 1
+        pref = self.data["help_by_situation"][situation][kind]
+        pref["a" if resolved else "b"] += 0.5
+        self.data["counts"]["resolved" if resolved else "unresolved"] += 1
         self.save()
 
-    def on_rating(self, kind: str, useful: bool | None, length: str | None):
+    def on_rating(self, situation: str, kind: str, useful: bool | None, length: str | None):
+        pref = self.data["help_by_situation"][situation][kind]
         if useful is True:
-            self.data["help_prefs"][kind]["a"] += 0.5
+            pref["a"] += 0.5
         elif useful is False:
-            self.data["help_prefs"][kind]["b"] += 1
+            pref["b"] += 1
         if length == "plus_court":
             self.data["detail"] = max(0, self.data["detail"] - 1)
         elif length == "plus_detaille":
             self.data["detail"] = min(2, self.data["detail"] + 1)
         self.save()
 
-    def on_manual_request(self, kind: str, features: dict | None, term: str | None = None):
+    def on_manual_request(self, situation: str, kind: str, features: dict | None, term: str | None = None):
         """Le lecteur a demandé une aide lui-même : le système a raté une difficulté."""
         self.data["counts"]["manual"] += 1
-        self.data["help_prefs"][kind]["a"] += 0.5
+        self.data["help_by_situation"][situation][kind]["a"] += 0.5
         self.data["behavior"][kind]["req"] += 1
         if term:
             t = term.lower()
@@ -314,17 +324,16 @@ class Profile:
         liked = [k for k in prefs.get("kinds", []) if k in KINDS]
         avoid = [k for k in prefs.get("avoid", []) if k in KINDS]
         ab = [k for k in prefs.get("ab", []) if k in KINDS]
-        for k in KINDS:                            # on repart d'un a priori neutre
-            self.data["help_prefs"][k] = {"a": 1.0, "b": 1.0}
-        for k in liked:
-            self.data["help_prefs"][k]["a"] += 3   # = 3 acceptations "fictives"
-        for k in avoid:
-            self.data["help_prefs"][k]["b"] += 3
-        for k in ab:                               # choix entre deux versions : plus fiable
-            self.data["help_prefs"][k]["a"] += 2
+        # On repart de la table des situations. Un goût déclaré ne la déplace que de peu : il compte
+        # comme une acceptation (ou deux refus) dans chaque situation où cette aide a un sens.
+        self.data["help_by_situation"] = default_helps()
+        for helps in self.data["help_by_situation"].values():
+            for k, pref in helps.items():
+                pref["a"] += (k in liked) + (k in ab)
+                pref["b"] += 2 * (k in avoid)
         freq = prefs.get("frequency")
-        if freq in ("rare", "normal", "souvent"):
-            self.data["interrupt_cost"] = {"rare": 0.48, "normal": 0.35, "souvent": 0.24}[freq]
+        if freq in START_COST:
+            self.data["interrupt_cost"] = START_COST[freq]
             self.data["cooldown_s"] = {"rare": 60.0, "normal": 40.0, "souvent": 25.0}[freq]
         if prefs.get("detail") in (0, 1, 2):
             self.data["detail"] = prefs["detail"]
@@ -376,7 +385,9 @@ class Profile:
             "frequency": round((hi - self.cost) / (hi - lo), 2),
             "interrupt_cost": round(self.cost, 3), "threshold": round(self.threshold, 2),
             "cooldown_s": round(d["cooldown_s"], 1),
-            "prefs": {k: round(self.benefit(k), 2) for k in KINDS},
+            "situations": [{"id": s, "label": LABELS[s], "best": self.best_help(s),
+                            "helps": {k: round(self.benefit(s, k), 2) for k in helps}}
+                           for s, helps in HELPS.items()],
             "disabled": d["disabled"],
             "known_terms": sorted(t for t, p in self.terms.items() if p >= KNOWN),
             "detector": {k: round(v, 2) for k, v in d["detector"].items()},
@@ -408,10 +419,7 @@ class Profile:
 
     def _train_detector(self, f: dict, label: int, weight: float):
         d = self.data["detector"]
-        logit = d["bias"] + d["w_time"] * f["f_time"] + d["w_reg"] * f["f_reg"] + d["w_long"] * f["f_long"]
-        err = label - 1 / (1 + math.exp(-logit))
-        step = LEARNING_RATE * weight * err
+        step = LEARNING_RATE * weight * (label - sigmoid(logit(d, f)))
         d["bias"] += step
-        d["w_time"] += step * f["f_time"]
-        d["w_reg"] += step * f["f_reg"]
-        d["w_long"] += step * f["f_long"]
+        for k in WEIGHTS:
+            d[f"w_{k}"] += step * f.get(f"f_{k}", 0.0)

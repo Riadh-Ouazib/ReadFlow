@@ -75,3 +75,13 @@ console.log(JSON.stringify({lines: m.lines.length, pitch: m.pitch, mid: p(130, 1
     assert out["lines"] == 4 and out["pitch"] == 43
     assert out["mid"][:2] == ["w0", 0] and out["mid"][2] > 0.9 and out["far"] is None and out["between"] is True
     assert out["moves"] == ["sweep", "corrective", "regression", "regression", "refix", "forward"]
+
+
+def test_coming_back_two_lines_lower_is_accepted_when_the_gaze_is_clearly_on_the_line():
+    """Après un retour en arrière, on revient d'un coup là où on en était (souvent plus de deux lignes plus
+    bas) : une fixation posée au milieu de la ligne ne doit pas être jetée. Entre deux lignes, le doute reste."""
+    out = js(TEXT + """
+const last = {line: 0, pos: 2, n: 8, idx: 2, move: 'regression', front: 3};
+const c = (y) => { const a = G.pickWord(m, 290, y, last, false); return [a.line, a.conf >= 0.7]; };
+console.log(JSON.stringify([c(198), c(192), c(176)]))""")
+    assert out[0] == [2, True] and out[1] == [2, True] and out[2][1] is False

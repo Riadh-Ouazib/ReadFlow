@@ -6,14 +6,19 @@ Indices calculés par phrase (voir l'état de l'art, section « implémentation 
              (document.word_cost) et v_u est la vitesse propre du lecteur (ms par
              unité de coût), mesurée sur ses phrases lues d'une traite.
              Un mot long et rare n'est donc plus pris pour une difficulté.
-  - f_reg  : régressions vers la phrase. Les retours à la ligne ("sweep") et le
-             petit recul correctif qui les suit ("corrective") ne comptent PAS, ni les
-             sauts d'un bloc à l'autre d'une diapo ("jump").
+  - f_reg  : régressions dans la phrase, ou depuis cette phrase vers celle d'avant. Les retours
+             à la ligne ("sweep") et le petit recul correctif qui les suit ("corrective") ne
+             comptent PAS, ni les sauts d'un bloc à l'autre d'une diapo ("jump").
   - f_long : fixations longues (> 2 × la durée médiane du lecteur).
   - f_skip : part des mots de la phrase jamais fixés (indice de survol).
+Indices du TEXTE, connus avant la lecture (text_analysis.py) :
+  - f_term    : rareté (0 à 1) du terme le plus rare que CE lecteur ne connaît pas encore.
+  - f_complex : 1 si la construction de la phrase est difficile.
 
-Score : p = sigmoid(biais + w_time·f_time + w_reg·f_reg + w_long·f_long),
-ramené vers un a priori faible tant qu'il y a peu de fixations.
+Score : p = sigmoid(biais + w_time·f_time + w_reg·f_reg + w_long·f_long + w_term·f_term
+                    + w_complex·f_complex),
+ramené vers un a priori faible tant qu'il y a peu de fixations. Le texte déplace le point de départ :
+il ne suffit jamais à lui seul (avec les poids de départ : 0,05 sans rien, 0,13 au maximum).
 
 Filtre d'état (état de l'art, axe 1) : le survol et le regard figé donnent PEU de
 régressions, le contraire d'une difficulté de compréhension. Dans ces cas, on ne propose
@@ -24,6 +29,9 @@ import math
 import statistics
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
+from typing import Callable
+
+from .text_analysis import hard_terms
 
 PRIOR = 0.05            # probabilité de difficulté a priori
 MIN_EVIDENCE = 8        # nb de fixations pour faire pleinement confiance au score
@@ -31,11 +39,19 @@ MIN_EVIDENCE_SLIDES = 5 # blocs de diapo plus courts qu'une phrase (à régler s
 DEFAULT_MS_PER_UNIT = 230
 DEFAULT_FIX_MS = 230
 REGRESSION_JUMP = 3     # recul d'au moins 3 mots = régression
+ONE_WORD, FEW_WORDS = 0.4, 0.5      # part du temps en trop : sur un seul mot, sur quelques mots
 MAX_FIX_COUNTED_MS = 2500   # au-delà, une fixation n'ajoute plus de temps (regard « dans le vide »)
+
+
+WEIGHTS = ("time", "reg", "long", "term", "complex")      # indices du score : f_<nom>, poids w_<nom>
 
 
 def sigmoid(x: float) -> float:
     return 1 / (1 + math.exp(-x))
+
+
+def logit(detector: dict, f: dict) -> float:
+    return detector["bias"] + sum(detector[f"w_{k}"] * f.get(f"f_{k}", 0.0) for k in WEIGHTS)
 
 
 @dataclass
@@ -43,17 +59,21 @@ class SentenceStats:
     dwell_ms: float = 0
     n_fix: int = 0
     n_long: int = 0
-    regressions: int = 0
+    regressions: int = 0         # retours en arrière qui arrivent dans la phrase
+    back_out: int = 0            # retours de cette phrase vers celle d'avant
     first_pass_done: bool = False
     words_fixed: set = field(default_factory=set)
     word_dwell: Counter = field(default_factory=Counter)
 
 
 class ReaderState:
-    def __init__(self, doc: dict, reading: dict | None = None):
+    def __init__(self, doc: dict, reading: dict | None = None,
+                 knows: Callable[[str], bool] = lambda term: False, level: str = "intermediaire"):
         """reading : vitesse mesurée aux séances précédentes ({ms_per_unit, fix_ms, n}), utilisée
-        tant que la séance en cours n'a pas assez de phrases de référence."""
+        tant que la séance en cours n'a pas assez de phrases de référence.
+        knows, level : ce que le profil sait du lecteur (termes connus, niveau)."""
         self.doc = doc
+        self.knows, self.level = knows, level
         self.reading = reading or {}
         self.min_evidence = MIN_EVIDENCE_SLIDES if doc.get("display") == "diapos" else MIN_EVIDENCE
         self.stats: dict[str, SentenceStats] = defaultdict(SentenceStats)
@@ -63,7 +83,7 @@ class ReaderState:
         self.last_word_idx = -1
         self.current_sent: str | None = None
         self.offered: set[str] = set()                 # phrases déjà aidées
-        self.difficult_by_para: Counter = Counter()
+        self.difficult: set[str] = set()               # phrases où le lecteur a bloqué
         self._fix_run = 0.0                            # durée cumulée de la fixation en cours
         self.sent_cost = {sid: sum(doc["words"][w].get("cost", 1.0) for w in s["words"])
                           for sid, s in doc["sentences"].items()}
@@ -112,6 +132,9 @@ class ReaderState:
         if (not cont and move not in ("sweep", "corrective", "jump") and self.last_word_idx >= 0
                 and idx <= self.last_word_idx - REGRESSION_JUMP):
             st.regressions += 1
+            s = self.doc["sentences"]
+            if self.current_sent and s[self.current_sent]["idx"] == s[sid]["idx"] + 1:
+                self.stats[self.current_sent].back_out += 1
 
         # Quand on quitte une phrase vers l'avant pour la 1re fois, on en tire
         # la vitesse "normale" du lecteur (ms par unité de coût, premier passage).
@@ -143,18 +166,19 @@ class ReaderState:
         n_words = max(1, len(self.doc["sentences"][sid]["words"]))
         expected = self.baseline_ms_per_unit * self.sent_cost[sid]
         ratio = st.dwell_ms / expected if expected else 0
+        hard = hard_terms(self.doc, sid, self.level, self.knows)
         return {
             "f_time": min(3.0, max(0.0, math.log2(ratio))) if ratio > 0 else 0.0,
-            "f_reg": float(min(st.regressions, 4)),
+            "f_reg": float(min(st.regressions + st.back_out, 4)),
             "f_long": float(min(st.n_long, 4)),
             "f_skip": round(1 - len(st.words_fixed) / n_words, 3),
+            "f_term": hard[0][2] if hard else 0.0,
+            "f_complex": float(self.doc["sentences"][sid].get("info", {}).get("complex", False)),
         }
 
     def score(self, sid: str, detector: dict) -> tuple[float, dict]:
         f = self.features(sid)
-        logit = (detector["bias"] + detector["w_time"] * f["f_time"]
-                 + detector["w_reg"] * f["f_reg"] + detector["w_long"] * f["f_long"])
-        p = sigmoid(logit)
+        p = sigmoid(logit(detector, f))
         evidence = min(1.0, self.stats[sid].n_fix / self.min_evidence)
         return evidence * p + (1 - evidence) * PRIOR, f
 
@@ -173,40 +197,32 @@ class ReaderState:
         return "lecture"
 
     # ---------- sur quoi porte l'aide ? ----------
+    def _excess(self, sid: str) -> dict[str, float]:
+        """Temps en trop par mot : ce qui dépasse le temps attendu pour ce mot et ce lecteur."""
+        unit = self.baseline_ms_per_unit
+        out = {wid: d - unit * self.doc["words"][wid].get("cost", 1.0) for wid, d in self.stats[sid].word_dwell.items()}
+        return {wid: e for wid, e in out.items() if e > 0}
+
     def hardest_word(self, sid: str) -> tuple[str | None, float]:
         """Mot dont le temps dépasse le plus son temps attendu."""
-        st = self.stats[sid]
-        best, excess = None, 0.0
-        unit = self.baseline_ms_per_unit
-        for wid, d in st.word_dwell.items():
-            e = d - unit * self.doc["words"][wid].get("cost", 1.0)
-            if e > excess:
-                best, excess = wid, e
-        return best, excess
+        return max(self._excess(sid).items(), key=lambda x: x[1], default=(None, 0.0))
 
-    def choose_target(self, sid: str) -> dict:
-        st = self.stats[sid]
-        pid = self.doc["sentences"][sid]["para"]
-        # Plusieurs phrases difficiles dans le même paragraphe -> aide au niveau paragraphe
-        if self.difficult_by_para[pid] >= 1:
-            return {"level": "paragraph", "sent_id": sid, "para_id": pid, "word_id": None}
-        # Un mot concentre le temps EN EXCÈS -> aide centrée sur ce mot
-        wid, excess = self.hardest_word(sid)
-        if wid and st.word_dwell[wid] >= 0.35 * st.dwell_ms and excess >= 1.5 * self.median_fix:
-            return {"level": "word", "sent_id": sid, "para_id": pid, "word_id": wid}
-        return {"level": "sentence", "sent_id": sid, "para_id": pid, "word_id": None}
+    def focus_words(self, sid: str) -> list[str]:
+        """Mots qui concentrent le temps EN TROP de la phrase : un seul, ou deux à quatre s'ils font moins
+        d'un tiers des mots lus. Liste vide si ce temps est réparti sur la phrase (relecture)."""
+        excess = self._excess(sid)
+        total = sum(excess.values())
+        top = sorted((w for w, e in excess.items() if e >= 1.5 * self.median_fix), key=lambda w: -excess[w])
+        if top and excess[top[0]] >= ONE_WORD * total:
+            return top[:1]
+        for n in range(2, min(4, len(top), len(self.stats[sid].words_fixed) // 3) + 1):
+            if sum(excess[w] for w in top[:n]) >= FEW_WORDS * total:
+                return top[:n]
+        return []
 
     def mark_offered(self, sid: str):
         self.offered.add(sid)
-        self.difficult_by_para[self.doc["sentences"][sid]["para"]] += 1
+        self.difficult.add(sid)          # retiré si le lecteur refuse l'aide (voir session.py)
 
     def progress(self) -> float:
         return (self.max_word_idx + 1) / max(1, len(self.doc["words"]))
-
-
-# Types d'aide pertinents selon la cible ; le profil choisit parmi eux.
-CANDIDATES = {
-    "word": ["definition", "exemple"],
-    "sentence": ["reformulation", "explication", "exemple", "mots_cles"],
-    "paragraph": ["resume", "mots_cles", "explication"],
-}

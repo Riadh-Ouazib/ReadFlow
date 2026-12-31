@@ -115,10 +115,10 @@ def test_reimport_says_where_the_pdf_already_is(app):
 def test_terms_and_level_belong_to_a_course_but_preferences_are_shared(tmp_path):
     a, b = Profile("u", tmp_path, course="a"), Profile("u", tmp_path, course="b")
     a.edit({"level": "avance", "detail": 2})
-    a.on_outcome("definition", "accept", None, term="slip")
+    a.on_outcome("terme", "definition", "accept", None, term="slip")
     assert a.knows("slip") and not b.knows("slip")
     assert (a.level, b.level) == ("avance", "intermediaire")
-    assert b.detail == 2 and b.data["help_prefs"]["definition"]["a"] == 2.0
+    assert b.detail == 2 and b.data["help_by_situation"]["terme"]["definition"]["a"] == 4.0
 
 
 def test_two_open_views_of_a_profile_never_overwrite_each_other(tmp_path):

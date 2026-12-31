@@ -90,10 +90,17 @@ def test_control_mode_never_offers(tmp_path):
     assert offers(sent) == []
 
 
-def test_rejections_reduce_help_frequency_long_loop(tmp_path):
+def test_repeated_rejections_raise_the_interruption_cost(tmp_path):
+    s, _ = make_session(tmp_path)
+    cost = s.profile.cost
+    for situation in ("terme", "phrase", "lien", "idee"):
+        s.profile.on_outcome(situation, s.profile.best_help(situation), "reject", None)
+    assert s.profile.cost > cost
+
+
+def test_system_goes_quiet_after_rejections_long_loop(tmp_path):
     s, sent = make_session(tmp_path)
     s.profile.data["cooldown_s"] = 0
-    thr0 = s.profile.threshold
     sids = list(s.doc["sentences"])
 
     async def run():
@@ -107,17 +114,16 @@ def test_rejections_reduce_help_frequency_long_loop(tmp_path):
                 await s.handle({"type": "help_response", "help_id": offers(sent)[-1]["help_id"],
                                 "action": "reject"})
     asyncio.run(run())
-    assert len(offers(sent)) >= 4
-    assert s.profile.threshold > thr0
-    assert s.profile.data["counts"]["rejected"] >= 4
+    assert 3 <= len(offers(sent)) < 8              # 8 phrases difficiles : les dernières sans offre
+    assert max(s.profile.benefit("phrase", k) for k in ("reformulation", "explication")) <= 0.5
 
 
 def test_accepted_kind_becomes_preferred(tmp_path):
     s, _ = make_session(tmp_path)
     for _ in range(6):
-        s.profile.on_outcome("reformulation", "accept", None)
-        s.profile.on_outcome("exemple", "reject", None)
-    assert s.profile.best_kind(["reformulation", "exemple"]) == "reformulation"
+        s.profile.on_outcome("idee", "explication", "accept", None)
+        s.profile.on_outcome("idee", "exemple", "reject", None)
+    assert s.profile.best_help("idee") == "explication"
 
 
 def test_manual_request_sends_content(tmp_path):

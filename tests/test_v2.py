@@ -87,9 +87,9 @@ def test_hint_click_gives_help_immediately(tmp_path):
 def test_known_term_is_not_redefined(tmp_path):
     p = Profile("u", tmp_path)
     assert not p.knows("gradient")
-    p.on_outcome("definition", "accept", None, term="gradient")
+    p.on_outcome("terme", "definition", "accept", None, term="gradient")
     assert p.knows("Gradient")
-    p.on_manual_request("definition", None, term="gradient")   # redemandé : pas vraiment acquis
+    p.on_manual_request("terme", "definition", None, term="gradient")   # redemandé : pas vraiment acquis
     assert p.data["terms"]["gradient"] < 0.95
 
 
@@ -129,7 +129,7 @@ def test_finish_scores_quiz_tlx_sus(tmp_path):
 def test_open_profile_edit_and_migration(tmp_path):
     (tmp_path / "old.json").write_text(json.dumps({"user": "old", "threshold": 0.8}))
     p = Profile("old", tmp_path)
-    assert abs(p.cost - 0.4) < 1e-9 and "threshold" not in p.data
+    assert abs(p.cost - 0.48) < 1e-9 and "threshold" not in p.data     # 0,8 × 0,5, puis × 1,2
     p.edit({"frequency": 1.0, "detail": 2, "level": "debutant"})
     assert p.cost == 0.15 and p.detail == 2 and p.level == "debutant"
     p.edit({"reset": True})

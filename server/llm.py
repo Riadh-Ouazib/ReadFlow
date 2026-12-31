@@ -1,7 +1,8 @@
 """Génération du contenu des aides par un LLM.
 
 Le prompt est adapté (comme prévu dans la fiche) :
-  - au type d'aide choisi par le profil,
+  - au type d'aide choisi par le système (situation.py et profil : le LLM écrit, il ne décide pas),
+  - à la situation qui a fait bloquer le lecteur (terme, phrase, lien, idée, passage),
   - au passage ciblé et à son contexte,
   - au niveau de détail appris (boucle longue),
   - à la difficulté estimée (boucle courte).
@@ -48,6 +49,8 @@ TASKS = {
     "reformulation": "Reformule le passage ciblé avec des mots plus simples, sans perdre d'information.",
     "explication": "Explique le passage ciblé : ce qu'il veut dire et pourquoi c'est important ici.",
     "exemple": "Donne un exemple concret qui illustre {focus}.",
+    "rappel": ("Rappelle ce que disait la phrase d'avant (donnée dans le contexte), puis dis en quoi le passage "
+               "ciblé s'appuie dessus : à quoi renvoient ses mots comme « il », « ce » ou « ainsi »."),
     "resume": "Résume le paragraphe ciblé en allant à l'essentiel.",
     "mots_cles": ("Donne sur la première ligne les 3 à 6 mots-clés les plus importants du passage "
                   "ciblé, recopiés exactement comme dans le texte et séparés par des virgules. "
@@ -68,9 +71,18 @@ TASKS_ECO = {
     "reformulation": "Reformule le passage plus simplement, sans perdre d'information.",
     "explication": "Explique le passage : ce qu'il veut dire et pourquoi c'est important.",
     "exemple": "Donne un exemple concret qui illustre {focus}.",
+    "rappel": ("Rappelle l'idée de la phrase d'avant, puis dis à quoi renvoient dans le passage les mots "
+               "comme « il », « ce » ou « ainsi »."),
     "resume": "Résume le passage.",
     "mots_cles": ("Ligne 1 : les 3 à 5 mots-clés du passage, recopiés exactement, séparés par des virgules. "
                   "Ligne 2 : une phrase sur leur lien."),
+}
+# Explication et exemple servent dans plusieurs situations : on dit au LLM ce qui a bloqué le lecteur.
+SITUATION_HINT = {
+    "phrase": "Il a relu cette phrase : démêle sa construction.",
+    "lien": "Il a perdu le lien avec la phrase d'avant : pars de là.",
+    "idee": "L'idée ou la formule lui résiste : dis ce que représente chaque élément.",
+    "passage": "Il a bloqué plusieurs fois dans ce passage : donne d'abord l'idée générale.",
 }
 WORDS_ECO = {0: 25, 1: 40, 2: 70}
 MAX_TOKENS_ECO = {0: 80, 1: 140, 2: 220}      # le modèle dépasse un peu : on évite de couper une phrase
@@ -153,17 +165,19 @@ def system_prompt() -> str:
 
 def build_prompt_eco(kind: str, doc_title: str, target_text: str, context: str,
                      term: str | None, detail: int, difficulty: float,
-                     level: str = "intermediaire") -> str:
-    """Version courte. Le contexte ne sert qu'à expliquer ou illustrer : ailleurs, le passage suffit."""
+                     level: str = "intermediaire", situation: str | None = None) -> str:
+    """Version courte. Le contexte ne sert qu'à expliquer, relier ou illustrer : ailleurs, le passage suffit."""
     focus = f"« {term} »" if term else "le passage"
     lines = [f"Cours : {doc_title}"]
-    if context and kind in ("explication", "exemple"):
+    if context and kind in ("explication", "exemple", "rappel"):
         lines.append(f"Avant : {context}")
     lines.append(f"Passage : {target_text}")
     task = TASKS_ECO[kind].format(term=term or target_text, focus=focus)
     if kind != "mots_cles":
         task += f" {WORDS_ECO[detail]} mots maximum."
     lines.append(task)
+    if hint := _hint(kind, situation):
+        lines.append(hint)
     if level in LEVEL_ECO:
         lines.append(LEVEL_ECO[level])
     if difficulty >= 0.85:
@@ -171,11 +185,15 @@ def build_prompt_eco(kind: str, doc_title: str, target_text: str, context: str,
     return "\n".join(lines)
 
 
+def _hint(kind: str, situation: str | None) -> str | None:
+    return SITUATION_HINT.get(situation) if kind in ("explication", "exemple") else None
+
+
 def build_prompt(kind: str, doc_title: str, target_text: str, context: str,
                  term: str | None, detail: int, difficulty: float,
-                 level: str = "intermediaire") -> str:
+                 level: str = "intermediaire", situation: str | None = None) -> str:
     if ECO:
-        return build_prompt_eco(kind, doc_title, target_text, context, term, detail, difficulty, level)
+        return build_prompt_eco(kind, doc_title, target_text, context, term, detail, difficulty, level, situation)
     focus = f"le terme « {term} »" if term else "le passage ciblé"
     task = TASKS[kind].format(term=term or target_text, focus=focus)
     lines = [
@@ -186,6 +204,8 @@ def build_prompt(kind: str, doc_title: str, target_text: str, context: str,
     if term:
         lines.append(f"Terme sur lequel le lecteur s'est arrêté : {term}")
     lines.append(f"Tâche : {task}")
+    if hint := _hint(kind, situation):
+        lines.append(hint)
     lines.append(LEVEL_HINT.get(level, LEVEL_HINT["intermediaire"]))
     if kind != "mots_cles":
         lines.append(LENGTH[detail])
@@ -196,14 +216,14 @@ def build_prompt(kind: str, doc_title: str, target_text: str, context: str,
 
 async def generate_help(kind: str, doc_title: str, target_text: str, context: str,
                         term: str | None, detail: int, difficulty: float,
-                        level: str = "intermediaire") -> str:
+                        level: str = "intermediaire", situation: str | None = None) -> str:
     if _CLIENT is None:
         return _mock(kind, target_text, term)
-    key = json.dumps([MODEL, ECO, kind, target_text, term, detail, level], ensure_ascii=False)
+    key = json.dumps([MODEL, ECO, kind, target_text, term, detail, level, _hint(kind, situation)], ensure_ascii=False)
     if key in _cache:
         USAGE["cache_hits"] += 1
         return _cache[key]
-    prompt = build_prompt(kind, doc_title, target_text, context, term, detail, difficulty, level)
+    prompt = build_prompt(kind, doc_title, target_text, context, term, detail, difficulty, level, situation)
     max_tokens = (MAX_TOKENS_ECO if ECO else MAX_TOKENS)[detail]
     if kind == "mots_cles":
         max_tokens = 100 if ECO else 150

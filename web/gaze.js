@@ -31,14 +31,16 @@
   }
 
   // A priori de lecture : on reste en général sur la même ligne, ou on passe à la suivante
-  // (surtout si on était en fin de ligne).
-  function linePrior(i, last, slide) {
+  // (surtout si on était en fin de ligne). Après un retour en arrière, on revient d'un coup dans la partie
+  // déjà lue : toutes les lignes jusqu'à la plus avancée (last.front) sont alors aussi probables.
+  function linePrior(i, last) {
     if (!last) return 1;
     const nearEnd = last.pos >= last.n - 3;
     if (i === last.line) return nearEnd ? 0.35 : 0.6;
     if (i === last.line + 1) return nearEnd ? 0.5 : 0.2;
+    if (i > last.line && i <= last.front) return 0.2;
     if (i === last.line - 1) return 0.1;
-    return slide ? 0.06 : 0.03;      // sur une diapo, on saute plus souvent d'un bloc à l'autre
+    return 0.06;                     // plus loin, ou autre bloc d'une diapo
   }
 
   const outside = (x, a, b) => x < a ? a - x : x > b ? x - b : 0;
@@ -51,7 +53,7 @@
       const sigma = slide ? Math.max(MIN_SLIDE_SIGMA, 0.5 * l.h) : 0.45 * pitch;
       let d = ((y - l.cy) / sigma) ** 2;
       if (slide) d += (outside(x, l.left, l.right) / (0.5 * H_MARGIN_PX)) ** 2;
-      return Math.exp(-d / 2) * linePrior(i, last, slide);
+      return Math.exp(-d / 2) * linePrior(i, last);
     });
     const Z = post.reduce((a, b) => a + b, 0);
     let best = 0;

@@ -258,6 +258,12 @@ body.debug .slide .w.uncertain { background: rgba(80, 120, 255, .25); color: tra
 .offer .o-actions button { flex: 1; padding: 5px 0; border-radius: 7px; border: 1px solid var(--line);
                            background: var(--surface); font-size: 13px; }
 .offer .o-actions .yes { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
+.offer .o-actions.two { flex-direction: column; }
+.offer .o-actions.two .yes { padding: 6px 8px; text-align: left; }
+.offer .o-actions.two .yes span { display: block; font-size: 12px; opacity: .85; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.offer .o-actions.two { margin-top: 8px; }
+.offer .o-why { border: 0; background: none; padding: 7px 0 0; font-size: 12px; color: var(--muted); text-decoration: underline; cursor: pointer; }
+.offer .o-reason { margin: 7px 0 0; font-size: 12px; color: var(--muted); }
 .offer .o-timer { position: absolute; left: 0; bottom: 0; height: 2px; background: var(--hint);
                   animation: shrink linear forwards; }
 @keyframes shrink { from { width: 100%; } to { width: 0; } }
@@ -312,10 +318,15 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .segmented { display: flex; background: var(--surface-2); border-radius: 9px; padding: 3px; }
 .segmented button { flex: 1; border: 0; background: none; border-radius: 7px; padding: 6px 0; font-size: 13px; color: var(--muted); }
 .segmented button.on { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.12); font-weight: 500; }
-#p-kinds { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
-#p-kinds li { display: grid; grid-template-columns: 18px 100px 1fr 36px; align-items: center; gap: 8px; font-size: 13px; }
+#p-situations { list-style: none; padding: 0; margin: 0; display: grid; gap: 12px; font-size: 13px; }
+#p-situations b { font-weight: 600; }
+.p-help { display: grid; grid-template-columns: 104px 1fr 36px; align-items: center; gap: 8px; margin-top: 4px; color: var(--muted); }
+.p-help.best { color: var(--text); font-weight: 500; }
+.p-help:not(.best) .bar > i { opacity: .4; }
+.p-help.off { opacity: .4; text-decoration: line-through; }
+#p-kinds { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; }
+#p-kinds label { display: flex; align-items: center; gap: 6px; }
 #p-kinds input { accent-color: var(--accent); }
-#p-kinds li.off { opacity: .45; }
 .bar { height: 6px; border-radius: 99px; background: var(--surface-2); overflow: hidden; }
 .bar > i { display: block; height: 100%; background: var(--accent); border-radius: 99px; transition: width .4s; }
 .terms { display: flex; flex-wrap: wrap; gap: 6px; font-size: 13px; }

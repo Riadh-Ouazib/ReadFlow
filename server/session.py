@@ -6,9 +6,16 @@ Modes (pour l'évaluation) :
   - "manuel"    : aides uniquement à la demande (outil classique, condition de référence)
   - "controle"  : aucune aide
 
+Décision, dans cet ordre (méthode _decide) :
+  a. P        : probabilité que le lecteur soit bloqué sur la phrase (difficulty.py) ;
+  b. pourquoi : la situation, d'après le regard, le texte et le lecteur (situation.py) ;
+  c. aide     : celle qui réussit le mieux à CE lecteur dans CETTE situation, avec son bénéfice B ;
+  d. règle    : on propose seulement si P × B ≥ C, avec le B de l'aide choisie.
+
 Déroulé d'une aide proposée (escalade d'intrusivité, état de l'art priorité 3) :
   1. difficulté détectée  -> INDICE discret (léger soulignement + point dans la marge) ;
-  2. fin de la phrase     -> OFFRE (ampoule + type d'aide, ✓ / ✕) ;
+  2. fin de la phrase     -> OFFRE (type d'aide, « pourquoi cette aide ? », Voir / Non). Si deux
+                             situations sont à égalité, deux boutons : le clic dit laquelle était la bonne ;
   3. le lecteur accepte   -> CONTENU (généré à ce moment-là).
 Le lecteur peut cliquer sur l'indice pour obtenir l'aide tout de suite.
 """
@@ -20,12 +27,13 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from . import llm
-from .difficulty import CANDIDATES, ReaderState
+from .difficulty import ReaderState
 from .document import clean_word
 from .llm import HelpError, answer_question, generate_help
 from .profile import KIND_LABELS, KINDS, Profile
 from .request_model import WINDOW_MS, RequestModel, window_features
 from .review import Points, label
+from .situation import diagnose, explain, situation_of
 from .slides import CONTEXT_WORDS
 
 Send = Callable[[dict], Awaitable[None]]
@@ -72,7 +80,8 @@ class Session:
         self.marked: dict[str, dict] = {}     # passages marqués « à revoir » : clé -> point
         self.asked: dict[str, dict] = {}      # passages d'une question à l'assistant
         self.points_saved = False
-        self.state = ReaderState(doc, reading=self.profile.data["reading"].get(self._speed_key))
+        self.state = ReaderState(doc, reading=self.profile.data["reading"].get(self._speed_key),
+                                 knows=self.profile.knows, level=self.profile.level)
         self.offers: dict[str, dict] = {}
         self.last_offer_t = -1e9
         self.open_offer: str | None = None
@@ -296,20 +305,27 @@ class Session:
     def _can_offer(self, sid: str, now: float) -> bool:
         return self._blocked_reason(sid, now) is None
 
-    def _plan(self, sid: str) -> tuple[dict, list[str]] | None:
-        """Cible + types d'aide possibles (sans les types désactivés ni les termes déjà connus)."""
-        target = self.state.choose_target(sid)
-        cands: list[str] = []
-        if target["level"] == "word":
-            term = clean_word(self.doc["words"][target["word_id"]]["text"])
-            cands = self.profile.enabled(CANDIDATES["word"])
-            if self.profile.knows(term):
-                cands = [k for k in cands if k != "definition"]   # terme acquis : pas de redéfinition
-            if not cands:
-                target = {**target, "level": "sentence", "word_id": None}
-        if target["level"] != "word":
-            cands = self.profile.enabled(CANDIDATES[target["level"]])
-        return (target, cands) if cands else None
+    def _plan(self, sid: str) -> dict | None:
+        """Pourquoi ce lecteur bloque ici, et l'aide qui lui réussit le mieux dans ce cas.
+        En cas d'égalité entre deux situations, `other` porte la deuxième aide possible."""
+        d = diagnose(self.state, sid)
+        choices = []
+        for cause in (d, d["other"]):
+            kind = self.profile.best_help(cause["name"]) if cause else None
+            if kind and kind not in [c["kind"] for c in choices]:
+                choices.append(self._choice(d, cause["name"], kind, cause["target"]))
+        if not choices:                                # aides de cette situation toutes désactivées
+            kind = self.profile.best_help("phrase")
+            if not kind:
+                return None
+            choices = [self._choice(d, "phrase", kind, {**d["target"], "level": "sentence", "word_id": None})]
+        best, *rest = sorted(choices, key=lambda c: -c["benefit"])
+        return {**best, "other": rest[0] if rest else None, "points": d["points"], "clues": d["clues"]}
+
+    def _choice(self, diagnosis: dict, situation: str, kind: str, target: dict) -> dict:
+        return {"situation": situation, "kind": kind, "target": target,
+                "benefit": round(self.profile.benefit(situation, kind), 3),
+                "why": explain({**diagnosis, "name": situation}, slide=self.display == "diapos")}
 
     async def _decide(self, sid: str):
         now = self.clock()
@@ -332,17 +348,14 @@ class Session:
                          wait_s=round(max(self.cfg("warmup") - (now - self.t_start),
                                           self.cfg("cooldown") - (now - self.last_offer_t), 0), 1))
             return
-        # Deux estimateurs combinés : le détecteur de difficulté et le prédicteur de
-        # demandes (appris sur QUAND ce lecteur et les autres demandent de l'aide).
+        # Le prédicteur de demandes est toujours calculé et journalisé, mais il ne compte dans la
+        # décision (alpha > 0) qu'une fois entraîné sur de vraies séances.
         a = self.requests.alpha
-        p_req = self.requests.predict(window_features(self.state, sid)) if a else 0.0
+        p_req = self.requests.predict(window_features(self.state, sid))
         p = (1 - a) * p_diff + a * p_req
         plan = self._plan(sid)
-        if not plan:
-            return
-        benefit = max(self.profile.benefit(k) for k in plan[1])
-        # Règle d'utilité espérée : P(diff) × B(k) ≥ C_interruption
-        if p * benefit < self.cfg("cost"):
+        # Règle d'utilité espérée, avec le bénéfice de l'aide qui serait proposée : P × B(s, k) ≥ C
+        if not plan or p * plan["benefit"] < self.cfg("cost"):
             return
         state = self.state.reading_state(sid)
         if state != "lecture":
@@ -351,7 +364,8 @@ class Session:
             return
         self.pending = {"sid": sid, "since": now}
         self.log("pending", sent_id=sid, difficulty=p, p_diff=p_diff, p_req=p_req, alpha=a,
-                 benefit=benefit, features=feats)
+                 situation=plan["situation"], kind=plan["kind"], benefit=plan["benefit"],
+                 cost=self.cfg("cost"), features=feats)
         await self.send({"type": "help_hint", "sent_id": sid})
 
     async def on_hint_click(self, msg: dict):
@@ -362,43 +376,48 @@ class Session:
         self.pending = None
         n_pos = self.requests.on_request(self.clock())
         self.log("request_label", via="hint", windows=n_pos)
-        help_id = await self._offer(sid, self.clock(), force=True)
+        help_id = await self._offer(sid, self.clock(), force=True, bubble=False)
         if help_id:
             await self.on_help_response({"help_id": help_id, "action": "accept", "via": "hint"})
 
-    async def _offer(self, sid: str, now: float, force: bool = False) -> str | None:
+    async def _offer(self, sid: str, now: float, force: bool = False, bubble: bool = True) -> str | None:
+        """force : sans la règle (clic sur l'indice, démonstration) ; bubble=False : sans rien proposer,
+        parce que le lecteur a déjà demandé."""
         if (not force and not self._can_offer(sid, now)) or self.open_offer:
             await self.send({"type": "hint_clear", "sent_id": sid})
             return None
+        # Tout est recalculé au moment de l'offre : la fin de la phrase (relecture, retour à la
+        # phrase d'avant) peut avoir changé la situation, donc l'aide et son bénéfice.
         plan = self._plan(sid)
-        if not plan:
+        p, feats = self.state.score(sid, self.profile.detector)
+        if not plan or (not force and p * plan["benefit"] < self.cfg("cost")):
+            self.log("pending_dropped", sent_id=sid, why="règle non remplie au moment de l'offre")
             await self.send({"type": "hint_clear", "sent_id": sid})
             return None
-        target, cands = plan
-        # score recalculé au moment de l'offre (plus de fixations = plus fiable)
-        p, feats = self.state.score(sid, self.profile.detector)
-        kind = self.profile.choose_kind(cands)
         self.state.mark_offered(sid)
         self.last_offer_t = now
         self.profile.on_offer()
 
         help_id = uuid.uuid4().hex[:8]
-        offer = {"help_id": help_id, "kind": kind, "target": target, "sid": sid,
-                 "difficulty": p, "features": feats, "t": now}
+        offer = {"help_id": help_id, "sid": sid, "difficulty": p, "features": feats, "t": now, **plan}
         # Pré-génération (option) : contenu prêt plus vite, mais tokens dépensés même
         # si l'offre est refusée. Par défaut : génération seulement si acceptée.
-        offer["task"] = asyncio.create_task(self._generate(kind, target, p)) if llm.PREFETCH else None
+        offer["task"] = asyncio.create_task(self._generate(offer)) if llm.PREFETCH else None
         self.offers[help_id] = offer
         self.open_offer = help_id
         self.requests.censor()
         self.last_help_t = now
 
-        self.log("offer", help_id=help_id, kind=kind, target=target, difficulty=p,
-                 features=feats, cost=self.profile.cost, benefit=self.profile.benefit(kind))
-        await self.send({"type": "help_offer", "help_id": help_id, "kind": kind,
-                         "label": KIND_LABELS[kind], "target": target, "difficulty": round(p, 2),
-                         "term": self._term(target)})
+        self.log("offer", help_id=help_id, difficulty=p, features=feats, cost=self.cfg("cost"), **plan)
+        if bubble:
+            await self.send({"type": "help_offer", "help_id": help_id, "difficulty": round(p, 2), **self._shown(plan),
+                             "other": self._shown(plan["other"]) if plan["other"] else None})
         return help_id
+
+    def _shown(self, choice: dict) -> dict:
+        """Ce que l'interface montre d'une aide choisie."""
+        return {"kind": choice["kind"], "label": KIND_LABELS[choice["kind"]], "situation": choice["situation"],
+                "why": choice.get("why"), "target": choice["target"], "term": self._term(choice["target"])}
 
     async def on_help_response(self, msg: dict):
         offer = self.offers.get(msg.get("help_id"))
@@ -408,17 +427,22 @@ class Session:
         offer["outcome"] = action
         self.open_offer = None
         seen = msg.get("seen") is not False
+        other = bool(msg.get("other") and offer["other"] and action == "accept")
+        if other:                       # deux causes possibles : le lecteur dit que c'était l'autre
+            offer.update(offer["other"])
+            if offer["task"]:
+                offer["task"].cancel()
+                offer["task"] = None
+        if action == "reject":          # fausse alerte : cette phrase n'était pas difficile
+            self.state.difficult.discard(offer["sid"])
         self.log("response", help_id=offer["help_id"], action=action, via=msg.get("via"), seen=seen,
-                 latency=self.clock() - offer["t"])
+                 situation=offer["situation"], kind=offer["kind"], other=other, latency=self.clock() - offer["t"])
         # BOUCLE LONGUE : mise à jour du profil
         term = self._term(offer["target"])
         p_term = self.profile.terms.get((term or "").lower())
-        self.profile.on_outcome(offer["kind"], action, offer["features"], term, seen=seen)
+        self.profile.on_outcome(offer["situation"], offer["kind"], action, offer["features"], term, seen=seen)
         if action == "accept":
-            await self.send({"type": "help_loading", "help_id": offer["help_id"], "kind": offer["kind"],
-                             "label": KIND_LABELS[offer["kind"]], "target": offer["target"]})
-            work = offer["task"] or self._generate(offer["kind"], offer["target"], offer["difficulty"])
-            if await self._deliver(offer["help_id"], offer["kind"], offer["target"], work, p_term):
+            if await self._deliver(offer, offer["task"] or self._generate(offer), p_term):
                 self._start_watch(offer)
         elif offer["task"]:
             offer["task"].cancel()
@@ -427,8 +451,8 @@ class Session:
     # ---------------- signal de compréhension ----------------
     def _start_watch(self, offer: dict):
         sid = offer["target"]["sent_id"]
-        self.watch.append({"help_id": offer["help_id"], "kind": offer["kind"], "sid": sid,
-                           "reg0": self.state.stats[sid].regressions})
+        self.watch.append({"help_id": offer["help_id"], "situation": offer["situation"], "kind": offer["kind"],
+                           "sid": sid, "reg0": self.state.stats[sid].regressions})
 
     def _check_resolution(self, current_sid: str):
         cur = self.doc["sentences"][current_sid]["idx"]
@@ -441,9 +465,9 @@ class Session:
             else:
                 continue
             self.watch.remove(w)
-            self.profile.on_resolution(w["kind"], resolved)
-            self.log("resolution", help_id=w["help_id"], kind=w["kind"], resolved=resolved,
-                     extra_regressions=extra)
+            self.profile.on_resolution(w["situation"], w["kind"], resolved)
+            self.log("resolution", help_id=w["help_id"], situation=w["situation"], kind=w["kind"],
+                     resolved=resolved, extra_regressions=extra)
 
     # ---------------- autres messages ----------------
     async def on_help_rating(self, msg: dict):
@@ -451,7 +475,7 @@ class Session:
         if not offer:
             return
         self.log("rating", help_id=offer["help_id"], useful=msg.get("useful"), length=msg.get("length"))
-        self.profile.on_rating(offer["kind"], msg.get("useful"), msg.get("length"))
+        self.profile.on_rating(offer["situation"], offer["kind"], msg.get("useful"), msg.get("length"))
         await self._send_profile()
 
     async def on_manual_help(self, msg: dict):
@@ -478,23 +502,28 @@ class Session:
         level = "paragraph" if pid else "word" if wid else "sentence"
         pid = pid or self.doc["sentences"][sid]["para"]
         target = {"level": level, "sent_id": sid, "para_id": pid, "word_id": wid}
-        kind = msg.get("kind") if msg.get("kind") in KINDS else self.profile.best_kind(CANDIDATES[level])
-        feats = self.state.features(sid) if self.mode == "adaptatif" and level != "paragraph" else None
+        observed = {"paragraph": "passage", "word": "terme"}.get(level) or diagnose(self.state, sid)["name"]
+        kind = msg.get("kind") if msg.get("kind") in KINDS else self.profile.best_help(observed) or "explication"
+        await self._give(sid, kind, situation_of(kind, observed), target)
+
+    async def _give(self, sid: str, kind: str, situation: str, target: dict):
+        """Donne une aide demandée par le lecteur, et l'apprend comme une difficulté que le système a ratée."""
+        # une demande sur tout un paragraphe ne dit rien des indices d'une phrase en particulier
+        feats = self.state.features(sid) if self.mode == "adaptatif" and sid in self.state.stats else None
         term = self._term(target) if kind == "definition" else None
         p_term = self.profile.terms.get((term or "").lower())
-
         help_id = uuid.uuid4().hex[:8]
-        self.offers[help_id] = {"help_id": help_id, "kind": kind, "target": target, "sid": sid,
-                                "features": feats, "t": self.clock(), "outcome": "manual"}
-        self.log("manual_request", help_id=help_id, kind=kind, target=target, features=feats)
-        self.profile.on_manual_request(kind, feats, term)
-        await self.send({"type": "help_loading", "help_id": help_id, "kind": kind,
-                         "label": KIND_LABELS[kind], "target": target})
-        await self._deliver(help_id, kind, target, self._generate(kind, target, 0.5), p_term)
+        offer = {"help_id": help_id, "kind": kind, "situation": situation, "target": target, "sid": sid,
+                 "difficulty": 0.5, "features": feats, "t": self.clock(), "outcome": "manual"}
+        self.offers[help_id] = offer
+        self.state.difficult.add(sid)
+        self.log("manual_request", help_id=help_id, kind=kind, situation=situation, target=target, features=feats)
+        self.profile.on_manual_request(situation, kind, feats, term)
+        await self._deliver(offer, self._generate(offer), p_term)
         await self._send_profile()
 
     async def _help_here(self):
-        """Bouton « Aide ici » : aide sur ce que le lecteur regarde, type choisi par le profil."""
+        """Bouton « Aide ici » : aide sur ce que le lecteur regarde, choisie selon la situation."""
         sid = self.state.current_sent
         if not sid and self.page:                      # diapo affichée, regard pas encore posé
             pid = f"p{self.page - 1}"
@@ -502,9 +531,7 @@ class Session:
                 await self.send({"type": "notice",
                                  "text": "Cette diapo est une image : je ne peux pas encore l'expliquer."})
                 return
-            kinds = self.profile.enabled(CANDIDATES["paragraph"])
-            await self.on_manual_help({"para_id": pid, "kind": self.profile.best_kind(kinds) if kinds else "resume",
-                                       "_labelled": True})
+            await self.on_manual_help({"para_id": pid, "_labelled": True})
             return
         if not sid:
             await self.send({"type": "notice", "text": "Regardez d'abord le passage sur lequel vous voulez de l'aide."})
@@ -513,10 +540,7 @@ class Session:
         if not plan:
             await self.send({"type": "notice", "text": "Tous les types d'aide sont désactivés dans votre profil."})
             return
-        target, cands = plan
-        kind = self.profile.best_kind(cands)
-        await self.on_manual_help({"word_id": target.get("word_id"), "sent_id": sid, "kind": kind,
-                                   "_labelled": True})
+        await self._give(sid, plan["kind"], plan["situation"], plan["target"])
 
     # ---------------- assistant ----------------
     async def on_ask(self, msg: dict):
@@ -563,6 +587,7 @@ class Session:
     async def on_onboarding(self, msg: dict):
         prefs = msg.get("prefs") or {}
         self.profile.apply_declared(prefs)
+        self.state.level = self.profile.level
         self.log("onboarding", prefs=prefs)
         await self._send_profile()
 
@@ -599,6 +624,7 @@ class Session:
 
     async def on_profile_edit(self, msg: dict):
         self.profile.edit(msg.get("changes", {}))
+        self.state.level = self.profile.level
         self.log("profile_edit", changes=msg.get("changes", {}))
         await self._send_profile()
 
@@ -670,16 +696,20 @@ class Session:
         i = keys.index(sents[sid]["para"])
         return "\n\n".join(paras[k]["text"] for k in keys[max(0, i - 1): i + 1])
 
-    async def _generate(self, kind: str, target: dict, difficulty: float) -> str:
-        sents, paras = self.doc["sentences"], self.doc["paragraphs"]
-        pid = target["para_id"]
-        if target["level"] == "paragraph":
-            target_text = paras[pid]["text"]
-        else:
-            target_text = sents[target["sent_id"]]["text"]
-        return await generate_help(kind, self.doc["title"], target_text, self._context(target["sent_id"]),
-                                   self._term(target), self.profile.detail, difficulty,
-                                   level=self.profile.level)
+    def _previous(self, sid: str) -> str:
+        keys = list(self.doc["sentences"])
+        i = keys.index(sid)
+        return self.doc["sentences"][keys[i - 1]]["text"] if i else ""
+
+    async def _generate(self, offer: dict) -> str:
+        """Le système a déjà choisi quoi, sur quoi et pourquoi : le LLM ne fait qu'écrire l'aide."""
+        kind, target = offer["kind"], offer["target"]
+        sid = target["sent_id"]
+        text = self.doc["paragraphs"][target["para_id"]]["text"] if target["level"] == "paragraph" \
+            else self.doc["sentences"][sid]["text"]
+        context = self._previous(sid) if kind == "rappel" else self._context(sid)
+        return await generate_help(kind, self.doc["title"], text, context, self._term(target), self.profile.detail,
+                                   offer["difficulty"], level=self.profile.level, situation=offer["situation"])
 
     def _learn_labels(self, sids: list[str]):
         """Passages marqués difficiles : utiles seulement s'ils ont été lus, et si une réponse à une
@@ -690,28 +720,25 @@ class Session:
         self.profile.learn_labels([(self.state.features(s), 1) for s in sids
                                    if s not in done and s in self.state.stats and self.state.stats[s].n_fix])
 
-    async def _deliver(self, help_id: str, kind: str, target: dict, work: Awaitable[str],
-                       p_term: float | None) -> bool:
-        """Attend le contenu puis l'envoie. En cas de panne : message d'erreur, et rien n'est appris."""
+    async def _deliver(self, offer: dict, work: Awaitable[str], p_term: float | None) -> bool:
+        """Annonce l'aide, attend son contenu, puis l'envoie. En cas de panne : message d'erreur, et le
+        terme n'est pas compté comme appris."""
+        help_id, kind = offer["help_id"], offer["kind"]
+        shown = {"help_id": help_id, **self._shown(offer)}
+        await self.send({"type": "help_loading", **shown})
         try:
             content = await work
         except HelpError as e:
             if kind == "definition":
-                self.profile.restore_term(self._term(target), p_term)
+                self.profile.restore_term(shown["term"], p_term)
             self.log("help_error", help_id=help_id, kind=kind, text=str(e))
-            await self.send({"type": "help_error", "help_id": help_id, "kind": kind,
-                             "label": KIND_LABELS[kind], "target": target, "text": str(e)})
+            await self.send({"type": "help_error", **shown, "text": str(e)})
             return False
-        await self._send_content(help_id, kind, target, content)
-        return True
-
-    async def _send_content(self, help_id: str, kind: str, target: dict, content: str):
         self.last_help_t = self.clock()
         self.requests.censor()
         self.log("content", help_id=help_id, kind=kind, content=content)
-        await self.send({"type": "help_content", "help_id": help_id, "kind": kind,
-                         "label": KIND_LABELS[kind], "target": target, "content": content,
-                         "term": self._term(target)})
+        await self.send({"type": "help_content", **shown, "content": content})
+        return True
 
     async def _send_profile(self):
         self.profile.save()

@@ -80,11 +80,13 @@ def test_onboarding_sets_priors_and_keeps_declared(tmp_path):
     p = Profile("u", tmp_path)
     p.apply_declared({"kinds": ["exemple"], "avoid": ["resume"], "frequency": "souvent",
                       "detail": 0, "ab": ["exemple"]})
-    assert p.benefit("exemple") > 0.8 and p.benefit("resume") < 0.3
+    # un goût déclaré déplace le point de départ dans chaque situation, sans tout décider
+    assert p.best_help("terme") == "exemple" and p.best_help("passage") == "mots_cles"
+    assert p.best_help("lien") == "rappel" and 0.6 < p.benefit("idee", "exemple") < 0.8
     assert p.cost < 0.35 and p.detail == 0
     assert p.data["declared"]["kinds"] == ["exemple"]
     # le comportement observé est suivi À PART des préférences déclarées
-    p.on_outcome("exemple", "reject", None)
+    p.on_outcome("terme", "exemple", "reject", None)
     assert p.observed_prefs()["exemple"] == {"n": 1, "rate": 0.0}
 
 

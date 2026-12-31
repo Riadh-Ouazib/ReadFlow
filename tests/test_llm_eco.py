@@ -100,3 +100,20 @@ def test_eco_context_is_only_the_previous_sentence(tmp_path, monkeypatch):
     assert s._context(sids[0]) == ""
     monkeypatch.setattr(llm, "ECO", False)
     assert s.doc["paragraphs"][s.doc["sentences"][sids[3]]["para"]]["text"] in s._context(sids[3])
+
+
+# ---------- la situation choisie par le système guide le texte de l'aide ----------
+@pytest.mark.parametrize("eco", [True, False])
+def test_prompt_says_what_blocked_the_reader(monkeypatch, eco):
+    monkeypatch.setattr(llm, "ECO", eco)
+    args = ("Cours", "Ils sont divisés par une racine.", "On calcule des scores.", None, 1, 0.5)
+    by_situation = {s: llm.build_prompt("explication", *args, situation=s) for s in ("phrase", "lien", "idee", "passage")}
+    assert len(set(by_situation.values())) == 4 and "phrase d'avant" in by_situation["lien"]
+    assert llm.build_prompt("reformulation", *args, situation="phrase") == llm.build_prompt("reformulation", *args)
+
+
+@pytest.mark.parametrize("eco", [True, False])
+def test_reminder_prompt_contains_the_previous_sentence(monkeypatch, eco):
+    monkeypatch.setattr(llm, "ECO", eco)
+    prompt = llm.build_prompt("rappel", "Cours", "Ils sont divisés par une racine.", "On calcule des scores.", None, 1, 0.5)
+    assert "On calcule des scores." in prompt and "« il »" in prompt

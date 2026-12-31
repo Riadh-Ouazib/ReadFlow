@@ -45,9 +45,9 @@ async def get_offer(s, sent):
 # ---------- offre jamais vue ----------
 def test_unseen_offer_teaches_nothing(tmp_path):
     p = Profile("u", tmp_path)
-    before = copy.deepcopy((p.data["help_prefs"], p.data["detector"], p.data["recent"], p.cost))
-    p.on_outcome("definition", "ignore", FEATS, seen=False)
-    assert (p.data["help_prefs"], p.data["detector"], p.data["recent"], p.cost) == before
+    before = copy.deepcopy((p.data["help_by_situation"], p.data["detector"], p.data["recent"], p.cost))
+    p.on_outcome("terme", "definition", "ignore", FEATS, seen=False)
+    assert (p.data["help_by_situation"], p.data["detector"], p.data["recent"], p.cost) == before
     assert p.data["counts"]["unseen"] == 1 and p.data["counts"]["ignored"] == 0
 
 
@@ -146,8 +146,8 @@ def test_each_condition_can_have_its_own_profile(tmp_path):
     s, _ = open_session(tmp_path, mode="manuel", profile_key="P01__manuel")
     run(s.handle({"type": "manual_help", "sent_id": "s3", "kind": "exemple"}))
     s.close()
-    assert Profile("P01__manuel", tmp_path / "profiles").cost < 0.35
-    assert Profile("P01__adaptatif", tmp_path / "profiles").cost == 0.35
+    assert Profile("P01__manuel", tmp_path / "profiles").cost < 0.42
+    assert Profile("P01__adaptatif", tmp_path / "profiles").cost == 0.42
 
 
 def test_frozen_gaze_is_not_called_mind_wandering():

@@ -15,6 +15,11 @@ Modèle hiérarchique (peu de données par lecteur) :
   - δ_lecteur : correction personnelle apprise en ligne, rappelée vers 0 (L2) :
                tant que le lecteur a peu d'historique, le modèle commun domine.
 
+Ce modèle OBSERVE et ne décide pas (alpha = 0) tant que le modèle commun n'a pas été entraîné sur de
+vraies séances : appris sur des lecteurs simulés, il surestime beaucoup la probabilité de demande et
+n'améliore pas les décisions (voir docs/evaluation). Sa prédiction est toujours calculée et journalisée,
+pour pouvoir le juger plus tard sur de vraies demandes.
+
 Biais de sélection : quand le système vient de proposer ou de donner une aide, le
 lecteur n'a plus besoin de la demander. Ces fenêtres ne sont PAS des négatifs : elles
 sont exclues (censurées).
@@ -59,7 +64,8 @@ def load_shared() -> dict:
 class RequestModel:
     def __init__(self, profile_data: dict, shared: dict | None = None):
         self.shared = shared or load_shared()
-        self.trained = "source" not in self.shared or self.shared["source"] != "a priori (non entraîné)"
+        source = self.shared.get("source", "")
+        self.trained = not source.startswith(("a priori", "simulation"))     # sur de vraies séances ?
         pm = profile_data.setdefault("request_model", {"delta": [0.0] * len(FEATURES), "n_pos": 0, "n_neg": 0})
         if len(pm["delta"]) != len(FEATURES):
             pm["delta"] = [0.0] * len(FEATURES)
@@ -69,7 +75,7 @@ class RequestModel:
     @property
     def alpha(self) -> float:
         """Confiance accordée au prédicteur dans la décision (0 = ignoré)."""
-        return min(0.6, (0.3 if self.trained else 0.0) + 0.03 * self.p["n_pos"])
+        return min(0.6, 0.3 + 0.03 * self.p["n_pos"]) if self.trained else 0.0
 
     def predict(self, x: list[float]) -> float:
         w = self.shared["weights"]
