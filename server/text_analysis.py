@@ -36,6 +36,27 @@ LINKERS = {"qui", "que", "qu", "dont", "où", "laquelle", "lequel", "lesquels", 
            "car", "mais", "donc", "alors", "puisque", "lorsque", "lorsqu", "quand", "tandis", "bien", "quoique",
            "cependant", "toutefois", "pourtant", "tout"}
 
+# Mots-outils un peu moins fréquents que « donc » ou « avec » : s'arrêter dessus ne dit pas que le mot est inconnu.
+# Une liste, et pas un seuil de fréquence plus bas : « attention » ou « poids » sont aussi courants, mais peuvent
+# avoir un sens technique.
+TOOL_WORDS = frozenset("""
+    afin ailleurs auparavant auquel aussitôt autant autrefois autrui auxquelles auxquels bientôt celle-ci celles celles-ci
+    celui-ci certaines certains certes ceux-ci chacun chacune cependant davantage dedans dehors depuis derrière désormais
+    desquels dessous dessus devant duquel ensuite envers environ grâce hormis jadis jusque laquelle lequel lesquelles
+    lesquels longtemps lors lorsque malgré moindre néanmoins outre parfois parmi plupart plusieurs plutôt pourtant presque
+    puisque quasi quasiment quelconque quelquefois quelques quoique sauf selon soudain souvent surtout tandis tantôt tard
+    tellement toutefois vers voire volontiers au-delà au-dessous au-dessus peut-être
+    absolument actuellement apparemment automatiquement autrement carrément certainement clairement complètement
+    considérablement constamment contrairement correctement difficilement directement également effectivement
+    entièrement essentiellement évidemment éventuellement exactement exclusivement extrêmement facilement finalement
+    forcément fortement fréquemment généralement globalement habituellement heureusement immédiatement initialement
+    justement largement légèrement lentement librement malheureusement massivement naturellement nécessairement nettement
+    normalement notamment parfaitement particulièrement partiellement pleinement pratiquement précédemment précisément
+    principalement probablement profondément progressivement proprement purement rapidement rarement récemment réellement
+    régulièrement relativement respectivement seulement simplement spécialement strictement suffisamment
+    systématiquement totalement uniquement véritablement visiblement vraisemblablement
+""".split())
+
 # Pluriels, féminins et conjugaisons courantes : terminaison -> forme de base.
 ENDINGS = (("ées", "é"), ("ée", "é"), ("es", ""), ("s", ""), ("e", ""), ("x", ""),
            *((end, "er") for end in ("ent", "ait", "aient", "erait", "eraient", "ant", "ons", "é", "ée", "és", "ées", "e", "es")),

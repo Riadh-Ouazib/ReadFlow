@@ -62,6 +62,25 @@ def test_a_known_term_is_not_the_cause(doc):
     assert diagnose(st, SOFTMAX)["points"]["terme"] == 0
 
 
+def test_a_tool_word_is_never_the_term_to_define():
+    """« ensuite » est un peu moins courant que « donc », mais on ne propose pas de le définir."""
+    d = load_document(Path("documents/etude_photosynthese.md"))
+    st = reader(d)
+    sid = next(s for s, x in d["sentences"].items() if x["text"].startswith("La chlorophylle doit ensuite"))
+    read(st, sid)
+    st.on_fixation(word(d, sid, "ensuite"), 2400, "forward")
+    clues = diagnose(st, sid)["clues"]
+    assert clues["stare"] is None and clues["word"] == "chlorophylle"      # le vrai terme rare de la phrase
+
+
+def test_a_common_noun_can_still_be_the_term_to_define(doc):
+    """« poids » est courant, mais il a ici un sens technique."""
+    st = reader(doc)
+    read(st, SOFTMAX)
+    st.on_fixation(word(doc, SOFTMAX, "poids"), 2400, "forward")
+    assert diagnose(st, SOFTMAX)["clues"]["stare"] == word(doc, SOFTMAX, "poids")
+
+
 def test_rereading_inside_a_sentence_means_a_hard_sentence(doc):
     st = reader(doc)
     sid = "s7"                                   # « La normalisation […] n'est pas un détail. »

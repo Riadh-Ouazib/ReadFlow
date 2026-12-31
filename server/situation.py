@@ -20,7 +20,7 @@ les corrige ensuite pour chaque couple (situation, lecteur) : voir profile.py.
 import re
 
 from .document import clean_word
-from .text_analysis import hard_terms
+from .text_analysis import TOOL_WORDS, hard_terms
 
 FIRST, SECOND, OTHER = (3.0, 2.0), (2.5, 2.5), (2.0, 3.0)      # bénéfice de départ : 0,60 / 0,50 / 0,40
 
@@ -59,9 +59,10 @@ def _clues(state, sid: str) -> dict:
     focus = state.focus_words(sid)
     stare = focus[0] if len(focus) == 1 else None
     word = doc["words"].get(stare, {})
-    if not _LETTERS.search(word.get("text", "")) or word.get("zipf", 0) >= COMMON_WORD:
-        stare = None                                      # un nombre ou un mot outil n'est pas un terme
-    elif state.knows(clean_word(word["text"])):
+    token = clean_word(word.get("text", ""))
+    if not _LETTERS.search(token) or word["zipf"] >= COMMON_WORD or token.lower() in TOOL_WORDS:
+        stare = None                                      # un nombre ou un mot-outil n'est pas un terme
+    elif state.knows(token):
         stare = None                                      # il connaît déjà ce mot
     term = stare or (hard[0][1] if hard else None)        # le mot fixé longtemps, sinon le plus rare
     return {
