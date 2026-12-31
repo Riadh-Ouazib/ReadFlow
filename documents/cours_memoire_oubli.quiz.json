@@ -1,0 +1,14 @@
+[
+  {"q": "Que mesure le score d'économie d'Ebbinghaus ?",
+   "choices": ["Le nombre de syllabes reconnues", "Le temps gagné quand on réapprend une liste déjà étudiée", "La durée du sommeil après l'apprentissage", "Le nombre de listes apprises en un jour"],
+   "answer": 1},
+  {"q": "Quand parle-t-on d'interférence proactive ?",
+   "choices": ["Quand un nouvel apprentissage efface un ancien", "Quand la trace s'affaiblit avec le temps", "Quand un ancien apprentissage gêne un nouveau", "Quand le sommeil stabilise les souvenirs"],
+   "answer": 2},
+  {"q": "Pourquoi relire un cours peut-il être trompeur ?",
+   "choices": ["La facilité de la relecture est prise pour de la maîtrise", "La relecture provoque de l'interférence", "La relecture empêche l'encodage", "La relecture est plus difficile que le test"],
+   "answer": 0},
+  {"q": "À durée de travail égale, que dit l'effet d'espacement ?",
+   "choices": ["Une seule longue séance est plus efficace", "La répartition ne change rien", "Il faut relire juste avant de dormir", "Plusieurs séances réparties sur plusieurs jours sont plus efficaces"],
+   "answer": 3}
+]

@@ -26,6 +26,7 @@ from pathlib import Path
 
 from .document import word_cost
 from .pdf_import import MAX_PAGES, PdfError, _clean_text, _pattern
+from .text_analysis import analyse
 
 MAX_BLOCK_WORDS = 45
 MIN_AUTO_WORDS = 3            # en dessous, un bloc ne déclenche jamais d'aide automatique
@@ -330,7 +331,7 @@ def slides_document(doc_id: str, title: str, data: dict) -> dict:
         doc["paragraphs"][pid] = {"text": "\n".join(texts), "sentences": [s["id"] for s in block["sentences"]],
                                   "title": slide["title"], "page": n}
         doc["blocks"].append(block)
-    return doc
+    return analyse(doc)
 
 
 def load_slides(folder: Path, doc_id: str, title: str) -> dict:

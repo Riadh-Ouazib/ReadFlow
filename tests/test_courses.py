@@ -62,7 +62,8 @@ def test_two_courses_with_the_same_slug_stay_distinct(app):
 
 def test_demo_course_holds_the_project_texts_and_cannot_be_deleted(app):
     demo = main.get_course(DEMO, "riadh")
-    assert {d["id"] for d in demo["documents"]} == {"article_attention", "cours_descente_gradient"}
+    assert {d["id"] for d in demo["documents"]} == {"article_attention", "cours_descente_gradient",
+                                                       "cours_memoire_oubli"}
     with pytest.raises(HTTPException):
         main.delete_course(DEMO)
     with pytest.raises(HTTPException):

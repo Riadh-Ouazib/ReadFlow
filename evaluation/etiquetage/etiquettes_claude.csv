@@ -1,0 +1,51 @@
+﻿n;document;phrase;texte;termes_debutant;termes_tous;complexe;lien;formule
+1;article_attention;s0;Les modèles de traitement de séquences ont longtemps reposé sur des réseaux récurrents, qui lisent les mots un par un et résument le passé dans un état caché de taille fixe.;récurrents;;1;0;0
+2;article_attention;s1;Cette architecture séquentielle limite la parallélisation de l'entraînement et rend difficile la modélisation de dépendances entre des positions éloignées.;séquentielle parallélisation;;0;1;0
+3;article_attention;s3;Chaque élément de la séquence est projeté en trois vecteurs : une requête, une clé et une valeur.;vecteurs requête clé;;0;0;0
+4;article_attention;s4;La pertinence d'une position j pour une position i est mesurée par le produit scalaire entre la requête de i et la clé de j.;scalaire;;1;0;0
+5;article_attention;s5;Ces scores sont divisés par la racine carrée de la dimension des clés, puis transformés en poids par une fonction softmax.;;softmax;0;1;0
+6;article_attention;s6;La sortie pour la position i est la somme des valeurs, pondérée par ces poids.;pondérée;;0;1;0
+7;article_attention;s7;La normalisation par la racine carrée de la dimension n'est pas un détail.;normalisation;;0;0;0
+8;article_attention;s10;Plutôt que de calculer une seule attention, le modèle en calcule plusieurs en parallèle, chacune avec ses propres projections apprises.;projections;;0;0;0
+9;article_attention;s11;Chaque tête peut ainsi se spécialiser dans un type de relation, par exemple syntaxique ou de coréférence.;syntaxique;coréférence;0;1;0
+10;article_attention;s12;Les sorties des têtes sont concaténées puis projetées à nouveau, ce qui permet au modèle de combiner des informations issues de sous-espaces de représentation différents.;concaténées sous-espaces;;1;0;0
+11;article_attention;s14;Les auteurs ajoutent aux représentations d'entrée des encodages positionnels construits à partir de fonctions sinus et cosinus de fréquences différentes.;cosinus;positionnels;0;0;0
+12;article_attention;s16;Cette limite a motivé de nombreux travaux sur des variantes d'attention dites efficaces, qui approchent le calcul complet à moindre coût.;;;0;1;0
+13;cours_descente_gradient;s0;En apprentissage automatique, entraîner un modèle revient presque toujours à minimiser une fonction de coût.;coût;;0;0;0
+14;cours_descente_gradient;s1;Cette fonction mesure l'écart entre les prédictions du modèle et les valeurs attendues sur les données d'entraînement.;;;0;1;0
+15;cours_descente_gradient;s2;Pour une régression linéaire, on utilise souvent l'erreur quadratique moyenne, c'est-à-dire la moyenne des carrés des écarts.;régression quadratique;;0;0;0
+16;cours_descente_gradient;s3;Les paramètres du modèle, notés θ, sont les nombres que l'on cherche à ajuster pour rendre ce coût le plus petit possible.;;;0;0;1
+17;cours_descente_gradient;s4;Lorsque le modèle est simple, on peut parfois trouver le minimum en résolvant directement une équation.;;;0;0;0
+18;cours_descente_gradient;s5;Mais pour la plupart des modèles, et en particulier pour les réseaux de neurones, aucune solution analytique n'existe.;analytique;;0;1;0
+19;cours_descente_gradient;s6;On procède alors de manière itérative : on part de paramètres choisis au hasard, puis on les modifie petit à petit dans une direction qui fait diminuer le coût.;itérative;;1;0;0
+20;cours_descente_gradient;s7;Le gradient d'une fonction est le vecteur de ses dérivées partielles par rapport à chacun des paramètres.;gradient dérivées partielles;;0;0;0
+21;cours_descente_gradient;s8;Il indique la direction dans laquelle la fonction augmente le plus vite.;;;0;1;0
+22;cours_descente_gradient;s9;Par conséquent, l'opposé du gradient indique la direction de plus forte descente.;gradient;;0;1;0
+23;cours_descente_gradient;s10;La descente de gradient consiste à faire un pas dans cette direction à chaque itération, selon la règle θ ← θ − η ∇J(θ), où J est la fonction de coût et η le taux d'apprentissage.;gradient itération;;1;0;1
+24;cours_descente_gradient;s11;Le taux d'apprentissage est un hyperparamètre : il n'est pas appris, mais fixé avant l'entraînement.;;hyperparamètre;0;0;0
+25;cours_descente_gradient;s12;S'il est trop petit, l'algorithme converge très lentement.;converge;;0;1;0
+26;cours_descente_gradient;s13;S'il est trop grand, les mises à jour dépassent le minimum et le coût peut osciller, voire diverger.;diverger;;0;1;0
+27;cours_descente_gradient;s14;Choisir η est donc un compromis, souvent réglé par essais successifs ou à l'aide d'un échéancier qui le diminue au cours du temps.;échéancier;;0;0;1
+28;cours_descente_gradient;s15;Calculer le gradient exact demande de parcourir toutes les données à chaque pas, ce qui devient coûteux sur de grands jeux de données.;gradient;;0;0;0
+29;cours_descente_gradient;s16;La descente de gradient stochastique estime le gradient à partir d'un seul exemple tiré au hasard.;gradient;stochastique;0;0;0
+30;cours_descente_gradient;s17;Cette estimation est bruitée, mais elle est très rapide à obtenir, et le bruit peut même aider à sortir de certains minima locaux peu intéressants.;minima;;0;1;0
+31;cours_descente_gradient;s19;On appelle époque un passage complet sur l'ensemble des données d'entraînement.;époque;;0;0;0
+32;cours_descente_gradient;s20;Des méthodes plus récentes, comme Adam, adaptent automatiquement le pas pour chaque paramètre en tenant compte de l'historique des gradients, ce qui rend l'entraînement moins sensible au choix initial de η.;gradients;Adam;1;0;1
+33;cours_descente_gradient;s21;Si la fonction de coût est convexe, tout minimum local est aussi un minimum global, et la descente de gradient, avec un taux d'apprentissage adapté, s'en approche de façon garantie.;convexe gradient;;1;0;0
+34;cours_descente_gradient;s22;Ce n'est pas le cas pour les réseaux de neurones profonds, dont la fonction de coût est non convexe et possède de nombreux points critiques.;convexe critiques;;1;1;0
+35;cours_descente_gradient;s23;On observe pourtant qu'en grande dimension, beaucoup de ces points sont des points selles plutôt que de mauvais minima, ce qui explique en partie pourquoi la méthode fonctionne bien en pratique.;minima;selles;1;1;0
+36;cours_memoire_oubli;s0;On décrit souvent la mémoire à long terme en trois étapes.;;;0;0;0
+37;cours_memoire_oubli;s1;L'encodage transforme une information perçue en une trace mnésique.;encodage;mnésique;0;0;0
+38;cours_memoire_oubli;s4;En 1885, Hermann Ebbinghaus a étudié son propre oubli en apprenant des listes de syllabes sans signification.;;;0;0;0
+39;cours_memoire_oubli;s7;On résume parfois cette évolution par une fonction exponentielle, R = e^(−t/S), où t est le temps écoulé et S la stabilité du souvenir.;exponentielle;;0;1;1
+40;cours_memoire_oubli;s8;Cette formule reste une approximation.;;;0;1;0
+41;cours_memoire_oubli;s9;Elle ne tient pas compte du sens du matériel appris, alors que des contenus compris et reliés à des connaissances antérieures s'oublient beaucoup moins vite.;;;1;1;0
+42;cours_memoire_oubli;s10;Une première hypothèse est celle du déclin : la trace s'affaiblirait avec le temps si elle n'est pas réactivée.;;;0;0;0
+43;cours_memoire_oubli;s11;Une seconde hypothèse, mieux établie expérimentalement, est celle de l'interférence.;interférence;;0;0;0
+44;cours_memoire_oubli;s12;L'interférence est dite proactive lorsqu'un ancien apprentissage gêne un apprentissage nouveau, et rétroactive dans le cas inverse.;interférence;proactive rétroactive;1;0;0
+45;cours_memoire_oubli;s13;Le sommeil limiterait ce phénomène, notamment parce qu'il favorise la consolidation, c'est-à-dire la stabilisation progressive des souvenirs.;consolidation;;0;1;0
+46;cours_memoire_oubli;s15;Cette illusion de fluence explique pourquoi beaucoup d'étudiants surestiment ce qu'ils savent.;;fluence;0;1;0
+47;cours_memoire_oubli;s17;On parle d'effet de test.;;;0;1;0
+48;cours_memoire_oubli;s18;L'effet d'espacement complète le précédent : pour une même durée totale de travail, des séances réparties sur plusieurs jours sont plus efficaces qu'une seule séance longue.;espacement;;0;1;0
+49;cours_memoire_oubli;s19;Il n'est pourtant pas intuitif, car les séances massées donnent de meilleurs résultats immédiats, sauf si l'on mesure la rétention après un délai.;massées rétention;;1;1;0
+50;cours_memoire_oubli;s20;Les deux effets se combinent bien, par exemple lorsqu'on répond à des questions sur un chapitre plusieurs jours après l'avoir lu.;;;0;1;0

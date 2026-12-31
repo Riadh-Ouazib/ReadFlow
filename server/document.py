@@ -71,7 +71,8 @@ def load_document(path: Path) -> dict:
         doc["paragraphs"][pid] = {"text": flat,
                                   "sentences": [s["id"] for s in para["sentences"]]}
         doc["blocks"].append(para)
-    return doc
+    from .text_analysis import analyse   # import ici : text_analysis a besoin de clean_word
+    return analyse(doc)
 
 
 def clean_word(tok: str) -> str:
