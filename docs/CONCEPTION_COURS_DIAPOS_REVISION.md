@@ -1,6 +1,6 @@
 # Conception : cours séparés, vraies diapos, révision à la séance suivante
 
-Version du 31 décembre 2026, après les décisions de Riadh. **Ce document décrit ce qui est codé.**
+Version du 31 décembre 2026. **Ce document décrit ce qui est codé.** Il complète le [dossier de conception](DOSSIER_CONCEPTION.md), qui présente tout le système.
 
 ## 1. But
 
@@ -8,7 +8,7 @@ Version du 31 décembre 2026, après les décisions de Riadh. **Ce document déc
 
 **Ce serait raté si** l'outil interrompt trop, ou si finir une séance devient une corvée. D'où deux simplifications décidées ensemble : aucun questionnaire en étudiant un cours, et aucun calendrier de révision.
 
-**Hors de ce document :** la banque d'aides relues (reportée), la lecture des schémas par un LLM, les PDF scannés, les comptes avec mot de passe, le choix de l'aide selon la situation (tâches R3 et R4 du [guide](GUIDE_DEVELOPPEMENT.md)).
+**Hors de ce document :** le choix de l'aide selon la situation ([dossier de conception](DOSSIER_CONCEPTION.md), § 2.5 et 4). **Pas fait :** la banque d'aides relues, la lecture des schémas par un LLM, les PDF scannés, les comptes avec mot de passe (voir les [idées](IDEES.md)).
 
 ## 2. Lien avec les cours d'IA-ADAPT
 
@@ -28,7 +28,7 @@ Version du 31 décembre 2026, après les décisions de Riadh. **Ce document déc
 - **Commun à tous les cours :** vitesse de lecture, tolérance aux interruptions, longueur et types d'aide préférés.
 - **Propre à chaque cours :** niveau, termes connus, points à revoir, endroit où la lecture s'est arrêtée.
 - Le prénom et les réglages de la séance sont retenus dans le navigateur.
-- « Textes de démonstration » contient les deux textes avec quiz. Eux seuls ont le marquage de fin, le quiz, le TLX et le SUS : **ils servent à l'évaluation**. Les conditions « manuel » et « contrôle » y ont un profil à part, pour ne pas changer celui de la condition adaptative.
+- « Textes de démonstration » contient six textes avec quiz, dont les trois de l'étude. Eux seuls ont le marquage de fin, le quiz, le TLX et le SUS : **ils servent à l'évaluation**. Les conditions « manuel » et « contrôle » y ont un profil à part, pour ne pas changer celui de la condition adaptative.
 - Les PDF importés avant cette version sont dans « Sans cours », à ranger.
 
 ## 4. Les PDF
@@ -70,6 +70,16 @@ Un cours de 130 pages est prêt en 3 s environ. L'image d'une page est fabriqué
 
 Bouton « À revoir » ou touche **R** : garde le passage regardé ou sélectionné, sinon toute la diapo. Un second appui retire la marque. C'est le signal le plus fiable de difficulté.
 
+### Passage lu vite
+
+Une diapo (ou un paragraphe) riche en termes nouveaux est quittée après très peu de regards : « Lue vite. À revoir la prochaine fois ? ». Le système décrit un fait, il ne dit pas que le lecteur est inattentif.
+
+- C'est un survol si moins de 40 % des mots sont regardés, en moins de la moitié du temps attendu, avec au moins un terme inconnu. Il faut 25 mots, 3 s d'affichage et un regard suivi la moitié du temps.
+- La question est posée si *degré de survol × utilité du signal pour ce lecteur* ≥ 0,25. L'utilité monte s'il accepte ou rate la question ensuite, baisse s'il refuse ou répond juste.
+- Sans réponse, le passage apparaît dans la liste de fin, décoché.
+
+Deux autres adaptations du rythme, la pause choisie et le repère de reprise, sont décrites dans `server/pacing.py`.
+
 ### Fin de séance
 
 Un seul écran : la liste des passages marqués et des aides reçues. Les passages marqués et les aides **demandées** sont cochés d'avance, les aides seulement acceptées ne le sont pas. Si l'onglet est fermé trop tôt, les éléments cochés d'avance sont gardés.
@@ -102,7 +112,7 @@ Un seul écran : la liste des passages marqués et des aides reçues. Les passag
 
 ## 6. Le journal
 
-Chaque séance écrit un fichier dans `logs/`, avec le cours, l'affichage, la source du regard et l'usage (« cours » ou « evaluation »). Les révisions sont dans `logs/<lecteur>_<cours>_revision_<date>.jsonl`.
+Liste complète des événements : [ARCHITECTURE.md](ARCHITECTURE.md#5-le-journal-dune-séance). Chaque séance écrit un fichier dans `logs/`, avec le cours, l'affichage, la source du regard et l'usage (« cours » ou « evaluation »). Les révisions sont dans `logs/<lecteur>_<cours>_revision_<date>.jsonl`.
 
 | Événement | Contenu |
 |---|---|
