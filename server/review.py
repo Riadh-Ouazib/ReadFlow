@@ -90,6 +90,8 @@ class Points:
         point["n"] += 1
         point["right"] += correct
         point["known"] = point["p_seen"] >= KNOWN
+        if point["source"] == "survol" and point["n"] == 1:      # ratée : signaler le survol était utile ;
+            self.profile.on_skim(not correct)                      # réussie : le lecteur savait déjà
         if correct and point["question"]:            # la prochaine fois, une autre question : sinon on
             point["avoid"] = point["question"]["q"]     # mesurerait la mémoire du QCM, pas du cours
             point["question"] = None
@@ -188,8 +190,10 @@ async def prepare(points: Points, chosen: list[dict], context_of, wait_s: float 
 
 # ---------------------------------------------------------------- fin de séance
 def label(point: dict) -> str:
-    """Intitulé court : le terme, sinon les premiers mots du passage."""
+    """Intitulé court : le terme, le titre pour une diapo entière, sinon les premiers mots du passage."""
     if point.get("term"):
         return f"« {point['term']} »"
+    if point.get("slide"):
+        return point["title"]
     words = point["text"].lstrip("•▪■–- ").split()
     return " ".join(words[:9]) + (" …" if len(words) > 9 else "")

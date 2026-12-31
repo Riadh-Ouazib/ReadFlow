@@ -145,6 +145,7 @@ function showCourse(c) {
     || `<li class="empty">Rien pour l'instant. Pendant la lecture, la touche <kbd>R</kbd> garde un passage difficile ; il revient sous forme de question au début de la séance suivante.</li>`;
 
   $("level").value = c.level;
+  setPause(c.pause_min);
   document.querySelector(`input[name="mode"][value="${saved.get(demo ? "mode.demo" : "mode", "adaptatif")}"]`).checked = true;
   $("session-settings").open = demo;
   settingsLine();
@@ -218,6 +219,13 @@ $("gaze").onchange = () => {
   settingsLine();
 };
 $("calib-check").onchange = () => { saved.set("calib", $("calib-check").checked); settingsLine(); };
+// Le rythme peut avoir été allongé pendant une séance : on ajoute la durée à la liste si elle n'y est pas.
+function setPause(min) {
+  const s = $("pause-min");
+  if (![...s.options].some(o => +o.value === min)) s.add(new Option(`Toutes les ${min} minutes`, min));
+  s.value = min;
+}
+$("pause-min").onchange = guard(() => api("/api/pause", "POST", { user: user(), minutes: +$("pause-min").value }));
 $("level").onchange = guard(() => api(`/api/courses/${encodeURIComponent(cur.id)}/level`, "POST", { user: user(), level: $("level").value }));
 
 api("/api/config").then(cfg => {

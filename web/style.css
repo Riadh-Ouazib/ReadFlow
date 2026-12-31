@@ -270,6 +270,37 @@ body.debug .slide .w.uncertain { background: rgba(80, 120, 255, .25); color: tra
 @keyframes slidein { from { opacity: 0; transform: translateX(10px); } to { opacity: 1; transform: none; } }
 .offer.leaving { opacity: 0; transform: translateX(10px); transition: all .35s; }
 
+/* rythme de la séance : question en bas de l'écran, repère de reprise, pause */
+#prompt { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 30; display: flex; align-items: center; gap: 10px;
+          max-width: calc(100vw - 32px); padding: 10px 12px 10px 16px; font-size: 14px; background: var(--surface); border: 1px solid var(--line);
+          border-radius: 12px; box-shadow: var(--shadow); }
+#prompt[hidden] { display: none; }
+body:has(#model:not([hidden])) #prompt { left: auto; right: 400px; bottom: 140px; transform: none; }   /* jamais sur le bandeau */
+.sent.resume-here { background-color: var(--accent-soft); transition: background-color .4s; }
+.slide .sent.resume-here { background-color: rgba(59, 91, 219, .12); }
+.w.resume-here { box-shadow: 0 0 0 2px var(--accent); border-radius: 3px; }
+p.marked { box-shadow: -3px 0 0 var(--accent); }
+#pause { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; background: var(--bg); }
+#pause[hidden] { display: none; }
+.pause-card { max-width: 420px; padding: 32px; text-align: center; }
+.pause-card p { color: var(--muted); margin: 8px 0 20px; line-height: 1.5; }
+
+/* bandeau « état du modèle » (touche M) */
+#model { position: fixed; left: 16px; bottom: 16px; z-index: 25; width: min(680px, calc(100vw - 32px)); padding: 12px 16px; font: 13px/1.4 var(--ui);
+         background: var(--surface); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); }
+#model p { margin: 0; }
+.m-row { display: grid; grid-template-columns: 96px 1fr auto; gap: 12px; align-items: center; min-height: 26px; }
+.m-row b { font-weight: 600; }
+.m-row small { color: var(--muted); }
+.m-bar { position: relative; height: 8px; border-radius: 99px; background: var(--surface-2); }
+.m-bar i { display: block; height: 100%; border-radius: 99px; background: var(--accent); transition: width .25s; }
+.m-bar em { position: absolute; top: -4px; width: 2px; height: 16px; background: var(--hint); }
+.m-points { display: flex; flex-wrap: wrap; gap: 4px; }
+.m-points span { padding: 1px 8px; border-radius: 99px; background: var(--surface-2); color: var(--muted); }
+.m-points .on { background: var(--accent); color: var(--accent-ink); }
+.m-rule { white-space: nowrap; }
+.m-decision { color: var(--muted); text-align: right; }
+
 /* ---------- panneau latéral ---------- */
 #panel { position: sticky; top: 56px; height: calc(100vh - 56px); display: flex; flex-direction: column;
          background: var(--surface); border-left: 1px solid var(--line); }

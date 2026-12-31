@@ -200,7 +200,7 @@ def get_course(cid: str, user: str = ""):
         raise HTTPException(404, "Ce cours n'existe pas.")
     profile = Profile(clean_user(user), PROFILES_DIR, course=cid)
     return {"id": cid, "name": courses.name(cid), "own": cid not in (DEMO, UNSORTED), "level": profile.level,
-            "last": profile.course_data["last"], "documents": _documents(cid, profile),
+            "pause_min": profile.data["pause_min"], "last": profile.course_data["last"], "documents": _documents(cid, profile),
             "points": [{"id": p["id"], "label": label(p), "title": p["title"], "page": p["page"], "source": p["source"],
                         "n": p["n"], "right": p["right"], "p": p["p_seen"]} for p in Points(profile).active()]}
 
@@ -226,6 +226,17 @@ def delete_course(cid: str):
     for path in PROFILES_DIR.glob("*.json"):
         Profile(path.stem, PROFILES_DIR).drop_course(cid)
     return {"deleted": cid, "documents": len(groups)}
+
+
+@app.post("/api/pause")
+def set_pause(payload: dict = Body(...)):
+    """Rythme de pause choisi par le lecteur, commun à tous ses cours (0 : aucune)."""
+    minutes = payload.get("minutes")
+    if not isinstance(minutes, (int, float)) or not 0 <= minutes <= 120:
+        raise HTTPException(400, "Durée invalide.")
+    profile = Profile(clean_user(payload.get("user")), PROFILES_DIR)
+    profile.set_pause(minutes)
+    return {"pause_min": profile.data["pause_min"]}
 
 
 @app.post("/api/courses/{cid}/level")

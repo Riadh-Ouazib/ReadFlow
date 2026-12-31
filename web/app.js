@@ -6,7 +6,9 @@
 //  5. attribue chaque fixation à une LIGNE (avec un score de confiance), puis à un mot (gaze.js)
 //  6. classe le mouvement (avance, régression, retour à la ligne...) et l'envoie au serveur
 //  7. affiche l'indice, l'offre et le contenu des aides ; marques « à revoir » ; profil ouvert
-//  8. fin : pour un cours, les points à revoir ; pour un texte de démonstration (évaluation),
+//  8. rythme de la séance : « lue vite, à revoir ? », repère de reprise, pause choisie ; bandeau
+//     « état du modèle » (touche M)
+//  9. fin : pour un cours, les points à revoir ; pour un texte de démonstration (évaluation),
 //     étiquetage des phrases difficiles, quiz, NASA-TLX, SUS
 
 // ---------------------------------------------------------------- réglages
@@ -19,6 +21,8 @@ const OFFER_TIMEOUT_MS = 12000; // une offre non touchée est considérée "igno
 const LINE_CONF_MIN = 0.7;      // en dessous : on ne sait pas quelle ligne est lue -> fixation ignorée
 const GAZE_GAP_MS = 500;        // regard absent plus longtemps qu'un clignement : la lecture est interrompue
 const OFFER_SEEN_MS = 1000;     // une offre restée moins longtemps à l'écran n'a pas été vue
+const PROMPT_MS = { survol: 10000, pause: 20000 };   // question sans réponse : elle s'efface
+const MARKER_MS = 5000;         // durée du repère de reprise
 const CALIB_POINTS = [[.1, .12], [.9, .12], [.5, .5], [.1, .88], [.9, .88]];
 const CALIB_SETTLE_MS = 800, CALIB_COLLECT_MS = 900;
 
@@ -28,7 +32,7 @@ let slides = false, inCourse = false;     // affichage en diapos ? document d'un
 const URLP = new URLSearchParams(location.search);
 const DEBUG = URLP.get("debug") === "1";
 const SETTINGS = {};
-for (const k of ["demo", "cooldown", "warmup", "pending", "cost", "min_baseline"])
+for (const k of ["demo", "cooldown", "warmup", "pending", "cost", "min_baseline", "pause"])
   if (URLP.has(k)) SETTINGS[k] = k === "demo" ? 1 : +URLP.get(k);
 let currentSent = null;
 const $ = (id) => document.getElementById(id);
@@ -218,10 +222,76 @@ $("mark-here").onclick = () => markHere();
 function onMarked(m) {
   const id = m.sent_id ?? m.para_id;
   if (m.on) marked.add(id); else marked.delete(id);
-  const el = m.sent_id ? document.querySelector(`[data-s="${id}"]`) : document.querySelector(`.slide[data-p="${id}"]`);
+  const el = m.sent_id ? document.querySelector(`[data-s="${id}"]`) : document.querySelector(`.slide[data-p="${id}"], p[data-p="${id}"]`);
   el?.classList.toggle("marked", m.on);
   toast(!m.on ? "Retiré des points à revoir." : m.sent_id ? "Passage gardé pour la prochaine séance."
-                                                          : "Diapo gardée pour la prochaine séance.");
+                                             : `${slides ? "Diapo gardée" : "Paragraphe gardé"} pour la prochaine séance.`);
+}
+
+// ---------------------------------------------------------------- rythme de la séance (server/pacing.py)
+// Une seule question à la fois, en bas de l'écran ; elle ne bloque pas la lecture et s'efface seule.
+let promptTimer = null, pausedAt = 0;
+function showPrompt(m) {
+  if (!reading) return;
+  const buttons = m.kind === "survol" ? [["accept", "À revoir"], ["reject", "Non"]]
+    : [["accept", "Faire une pause"], ["reject", "Plus tard"], ...(m.suggest ? [["longer", `Toutes les ${m.suggest} min`]] : [])];
+  $("prompt").innerHTML = `<span>${esc(m.kind === "survol" ? `${m.page ? `Diapo ${m.page} lue` : "Paragraphe précédent lu"} vite. À revoir la prochaine fois ?`
+    : `${m.minutes < 1 ? "Moins d'une minute" : `${Math.round(m.minutes)} min`} de lecture. Faire une pause ?`)}</span>` +
+    buttons.map(([a, t], i) => `<button class="btn small ${i ? "" : "primary"}" data-a="${a}">${esc(t)}</button>`).join("");
+  $("prompt").hidden = false;
+  const answer = (action) => {
+    closePrompt();
+    send({ type: "prompt_response", kind: m.kind, action });
+    if (m.kind === "pause" && action === "accept") startPause();
+  };
+  $("prompt").onclick = (e) => { const b = e.target.closest("button"); if (b) answer(b.dataset.a); };
+  promptTimer = setTimeout(() => answer("ignore"), PROMPT_MS[m.kind]);
+}
+function closePrompt() { clearTimeout(promptTimer); $("prompt").hidden = true; }
+
+function startPause() {
+  onGazeLost();
+  reading = false; pausedAt = Date.now();
+  $("pause").hidden = false;
+  $("pause-end").focus();
+}
+$("pause-end").onclick = () => {
+  $("pause").hidden = true;
+  lastFix = null; lastSampleAt = 0; pageSince += Date.now() - pausedAt;
+  reading = true;
+  send({ type: "resume" });
+};
+
+// Repère de reprise : le dernier mot lu, montré quelques secondes après une longue absence du regard.
+function showMarker(m) {
+  const word = document.querySelector(`[data-w="${m.word_id}"]`), sent = word?.closest(".sent");
+  if (!sent || !reading) return;
+  document.querySelectorAll(".resume-here").forEach(e => e.classList.remove("resume-here"));
+  for (const el of [sent, word]) el.classList.add("resume-here");
+  const r = word.getBoundingClientRect();
+  if (r.top < 60 || r.bottom > innerHeight) word.scrollIntoView({ block: "center" });
+  setTimeout(() => { for (const el of [sent, word]) el.classList.remove("resume-here"); }, MARKER_MS);
+}
+
+// Bandeau « état du modèle » (touche M) : les nombres de la règle P × B ≥ C, phrase par phrase.
+const SITUATION_SHORT = { terme: "Terme", phrase: "Phrase", lien: "Lien", idee: "Idée", passage: "Passage" };
+const fr = (x) => x.toFixed(2).replace(".", ",");
+function toggleModel() {
+  $("model").hidden = !$("model").hidden;
+  send({ type: "watch_model", on: !$("model").hidden });
+  $("model").innerHTML = `<p class="muted">Regardez une phrase : ses indices s'affichent ici.</p>`;
+}
+function renderModel(m) {
+  const need = m.benefit ? Math.min(1, m.cost / m.benefit) : 1;
+  $("model").innerHTML = `
+    <div class="m-row"><b>Bloqué ici ?</b>
+      <div class="m-bar"><i style="width:${100 * m.p}%"></i><em style="left:${100 * need}%" title="P nécessaire"></em></div>
+      <span>P = ${fr(m.p)} <small>(texte seul : ${fr(m.start)})</small></span></div>
+    <div class="m-row"><b>Pourquoi ?</b><div class="m-points">${Object.entries(m.points).map(([k, v]) =>
+      `<span class="${k === m.situation ? "on" : ""}">${SITUATION_SHORT[k]} ${v}</span>`).join("")}</div>
+      <span>${esc(m.kind ?? "aucune aide")}, B = ${fr(m.benefit)}</span></div>
+    <div class="m-row"><b>On propose ?</b><span class="m-rule">P × B = ${fr(m.score)} ${m.score >= m.cost ? "≥" : "&lt;"} C = ${fr(m.cost)}</span>
+      <span class="m-decision">${esc(m.decision)}</span></div>`;
 }
 
 // ---------------------------------------------------------------- onglets du panneau
@@ -443,6 +513,10 @@ function onServerMessage(m) {
     case "help_loading": return showHelp(m, null);
     case "help_content": return showHelp(m, m.content);
     case "help_error": return showHelpError(m);
+    case "prompt": return showPrompt(m);
+    case "prompt_close": return closePrompt();
+    case "resume_marker": return showMarker(m);
+    case "model": return renderModel(m);
     case "marked": return onMarked(m);
     case "points_saved": return backToCourse();
     case "profile": return renderProfile(m);
@@ -665,7 +739,9 @@ function renderProfile(p) {
   const r = p.requests;
   $("p-tech").textContent =
     `coût d'interruption C = ${p.interrupt_cost}\nrègle : P × B(situation, aide) ≥ C, avec P = (1−α)·P(difficulté) + α·P(demande)\n` +
-    `délai min. entre aides = ${p.cooldown_s} s\ndétecteur = ${JSON.stringify(p.detector)}\n` +
+    `délai min. entre aides = ${p.cooldown_s} s\n` +
+    `signal « lue vite » : B = ${p.skim_benefit} ; repère de reprise après ${p.marker_after_s} s d'absence\n` +
+    `détecteur = ${JSON.stringify(p.detector)}\n` +
     `prédicteur de demandes : modèle commun « ${r.source} »${r.auc ? ` (AUC ${r.auc})` : ""}, ` +
     `${r.n_pos} demandes apprises, α = ${r.alpha}\n` +
     `quiz (dernières séances) = ${JSON.stringify(p.quiz_history)}` +
@@ -703,6 +779,7 @@ document.addEventListener("keydown", e => {
   if (DEBUG && e.key.toLowerCase() === "d") { $("debug-panel").hidden = !$("debug-panel").hidden; return; }
   if (DEBUG && e.key.toLowerCase() === "w") return send({ type: "force_difficulty" });
   if (e.key.toLowerCase() === "g") return toggleGaze();
+  if (e.key.toLowerCase() === "m" && reading) return toggleModel();
   if (e.key.toLowerCase() === "h" && reading && mode !== "controle") {
     const sid = selectedSent();
     if (sid) send({ type: "manual_help", sent_id: sid, kind: "explication" });
@@ -748,7 +825,7 @@ $("finish").onclick = () => {
   document.querySelectorAll(".offer").forEach(o => o._close?.("ignore"));
   document.querySelectorAll(".hint-dot").forEach(d => d.remove());
   document.querySelectorAll(".hinted").forEach(s => s.classList.remove("hinted"));
-  closeHelp(); hideSelBar(); $("toast").hidden = true;
+  closeHelp(); closePrompt(); hideSelBar(); $("toast").hidden = true; $("model").hidden = true;
   $("finish").disabled = true;
   if (inCourse) {
     $("app").hidden = true; $("topbar").hidden = true;
@@ -832,7 +909,7 @@ function collectStep() {
 }
 
 // Fin d'une séance de cours : pas de questionnaire, seulement les points à garder pour la suivante.
-const SOURCES = { marque: "marqué", demande: "aide demandée", aide: "aide proposée" };
+const SOURCES = { marque: "marqué", demande: "aide demandée", aide: "aide proposée", survol: "lu vite" };
 function showEndOfCourse(m) {
   const mins = Math.max(1, Math.round(m.duration_s / 60)), n = m.accepted + m.manual;
   const facts = [`${mins} min`, `${n} aide${n > 1 ? "s" : ""} reçue${n > 1 ? "s" : ""}`].join(" · ");

@@ -27,6 +27,8 @@ Ce qui est appris (sauvegardé dans profiles/<user>.json) :
      en ligne (aide acceptée/demandée = vraie difficulté, refusée = fausse alerte ;
      passage marqué « difficile » par le lecteur = vraie difficulté, poids 0,5).
   8. PROFIL OUVERT (Bull & Kay) : le lecteur voit tout cela et peut le corriger.
+ 10. RYTHME (pacing.py) : utilité du signal « passage survolé » (loi Beta), délai avant le repère de
+     reprise, rythme de pause choisi par le lecteur.
   Commun à tous les cours : vitesse de lecture, tolérance aux interruptions, préférences d'aide.
   Propre à chaque cours (data["courses"][id]) : niveau, termes connus, points à revoir, position.
   9. PRÉFÉRENCES DÉCLARÉES (accueil facultatif) : elles servent de POINT DE DÉPART
@@ -53,6 +55,7 @@ COST_RANGE = (0.15, 0.60)
 START_COST = {"rare": 0.50, "normal": 0.42, "souvent": 0.30}      # fréquence d'aide déclarée
 OLD_COST_SCALE = 1.2     # anciens profils : le bénéfice de départ était 0,50, il est maintenant 0,60
 COOLDOWN_RANGE = (15.0, 120.0)
+MARKER_RANGE = (4.0, 60.0)
 LEARNING_RATE = 0.05     # assez lent : un refus isolé ne doit pas "éteindre" le détecteur
 BKT_PRIOR, BKT_LEARN, BKT_FORGET, KNOWN = 0.1, 0.75, 0.3, 0.7
 LABEL_WEIGHT = 0.5       # passage marqué par le lecteur : fiable, mais moins direct qu'une demande
@@ -82,6 +85,9 @@ def default_profile(user: str) -> dict:
         "counts": {"offers": 0, "accepted": 0, "rejected": 0, "ignored": 0, "manual": 0,
                    "resolved": 0, "unresolved": 0, "unseen": 0},
         "courses": {},             # cours -> default_course()
+        "skim": {"a": 2.0, "b": 2.0},      # « passage survolé » : signal utile / inutile
+        "marker_after_s": 8.0,     # absence du regard à partir de laquelle on montre le repère de reprise
+        "pause_min": 0,            # rythme de pause choisi par le lecteur (minutes, 0 = aucune)
         "reading": {},             # vitesse de lecture, par source de regard et type d'affichage
     }
 
@@ -293,6 +299,25 @@ class Profile:
         self.data["reading"][key] = measured
         self.save()
 
+    # ----- rythme de la séance (pacing.py) -----
+    @property
+    def skim_benefit(self) -> float:
+        k = self.data["skim"]
+        return k["a"] / (k["a"] + k["b"])
+
+    def on_skim(self, useful: bool):
+        self.data["skim"]["a" if useful else "b"] += 1
+        self.save()
+
+    def on_marker(self, used: bool):
+        """Le lecteur est reparti du repère : le montrer plus tôt ; sinon, plus tard."""
+        self.data["marker_after_s"] = round(_clip(self.data["marker_after_s"] * (0.85 if used else 1.3), *MARKER_RANGE), 1)
+        self.save()
+
+    def set_pause(self, minutes: float):
+        self.data["pause_min"] = _clip(minutes, 0, 120)
+        self.save()
+
     def restore_term(self, term: str | None, before: float | None):
         """L'aide n'est jamais arrivée : le lecteur n'a pas pu apprendre ce terme."""
         if not term:
@@ -372,6 +397,7 @@ class Profile:
             for c in self.data["courses"].values():
                 c["terms"] = {}
             keep = {"user": self.data["user"], "level": self.data["level"], "courses": self.data["courses"],
+                    "pause_min": self.data["pause_min"],
                     "request_model": self.data.get("request_model")}
             self.data.clear()                      # même objet : les autres vues ouvertes suivent
             self.data.update({**default_profile(keep["user"]), **keep})
@@ -391,6 +417,7 @@ class Profile:
             "disabled": d["disabled"],
             "known_terms": sorted(t for t, p in self.terms.items() if p >= KNOWN),
             "detector": {k: round(v, 2) for k, v in d["detector"].items()},
+            "skim_benefit": round(self.skim_benefit, 2), "marker_after_s": d["marker_after_s"], "pause_min": d["pause_min"],
             "counts": d["counts"], "sessions": d["sessions"], "quiz_history": d["quiz_history"],
             "declared": d.get("declared"), "observed": self.observed_prefs(),
         }

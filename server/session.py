@@ -27,9 +27,10 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from . import llm
-from .difficulty import ReaderState
+from .difficulty import ReaderState, logit, sigmoid
 from .document import clean_word
 from .llm import HelpError, answer_question, generate_help
+from .pacing import Pacing
 from .profile import KIND_LABELS, KINDS, Profile
 from .request_model import WINDOW_MS, RequestModel, window_features
 from .review import Points, label
@@ -55,7 +56,16 @@ CENSOR_S = 15.0            # après une aide, les fenêtres ne servent pas au pr
 # Réglages modifiables pendant les tests (paramètres cachés de l'URL, panneau caché).
 # "demo" : préréglage pour les démonstrations (aides beaucoup plus fréquentes).
 DEMO = {"cooldown": 8.0, "warmup": 5.0, "pending": 2.5, "min_baseline": 1}
-SETTING_KEYS = {"cooldown", "warmup", "pending", "min_baseline", "cost"}
+# Bandeau « état du modèle » : pourquoi aucune aide n'est proposée maintenant.
+SILENCE = {
+    "echauffement": "échauffement : la vitesse normale du lecteur n'est pas encore connue",
+    "vitesse_inconnue": "vitesse du lecteur inconnue : il faut au moins deux relectures",
+    "deja_proposee": "aide déjà proposée sur cette phrase",
+    "bloc_court": "bloc trop court pour proposer une aide",
+    "offre_ouverte": "une offre est affichée",
+    "delai": "délai minimum entre deux aides",
+}
+SETTING_KEYS = {"cooldown", "warmup", "pending", "min_baseline", "cost", "pause"}
 
 
 class Session:
@@ -92,9 +102,11 @@ class Session:
         self.finished = False
         self.page: int | None = None          # diapo affichée (mode diapos)
         self.debug = debug
+        self.show_model = False               # bandeau « état du modèle » demandé par le lecteur
         self.settings: dict = {}
         self.set_settings(settings or {})
         self.requests = RequestModel(self.profile.data)
+        self.pacing = Pacing(self)            # passage survolé, repère de reprise, pause choisie
         self._win_ms = 0.0
         self.last_help_t = -1e9
         self.qa: list[tuple[str, str]] = []           # historique de l'assistant
@@ -119,7 +131,8 @@ class Session:
 
     def cfg(self, key: str) -> float:
         defaults = {"cooldown": self.profile.cooldown_s, "warmup": WARMUP_S, "pending": PENDING_MAX_S,
-                    "min_baseline": MIN_BASELINE, "cost": self.profile.cost}
+                    "min_baseline": MIN_BASELINE, "cost": self.profile.cost,
+                    "pause": self.profile.data["pause_min"]}       # minutes, 0 = aucune
         return self.settings.get(key, defaults[key])
 
     def log(self, event: str, **data):
@@ -161,6 +174,7 @@ class Session:
             sid, self.pending = self.pending["sid"], None
             self.log("pending_dropped", sent_id=sid, why="diapo quittée")
             await self.send({"type": "hint_clear", "sent_id": sid})
+        await self.pacing.on_block_change(f"p{page - 1}")
         self._save_position()
 
     # ------------------------------------------------------------------
@@ -173,26 +187,67 @@ class Session:
         wid, dur, move = msg.get("word_id"), float(msg.get("dur", 0)), msg.get("move")
         self.log("fixation", word_id=wid, dur=dur, x=msg.get("x"), y=msg.get("y"),
                  line=msg.get("line"), conf=msg.get("conf"), move=move, cont=msg.get("cont"))
+        if self.pacing.paused:
+            return
         if not wid or wid not in self.doc["words"]:
-            return      # hors texte, ou ligne incertaine : on n'en tire rien
+            await self.pacing.on_gaze(None, None, dur)
+            return      # hors texte, ou ligne incertaine : on n'en tire rien d'autre
         sid = self.state.on_fixation(wid, dur, move, cont=bool(msg.get("cont")))
         if not sid:
             return
+        await self.pacing.on_gaze(sid, wid, dur)
         self._check_resolution(sid)
         self._window(sid, dur)
         if self.mode == "adaptatif":
             await self._decide(sid)
+        if self.show_model:
+            await self.send({"type": "model", **self._model_state(sid)})
+
+    async def on_watch_model(self, msg: dict):
+        self.show_model = bool(msg.get("on"))
+        self.log("watch_model", on=self.show_model)
+
+    def _model_state(self, sid: str) -> dict:
+        """Ce que le système calcule pour la phrase regardée : les nombres de la règle, sans rien décider."""
+        p, f = self.state.score(sid, self.profile.detector)
+        start = sigmoid(logit(self.profile.detector, {"f_term": f["f_term"], "f_complex": f["f_complex"]}))
+        plan = self._plan(sid)
+        score, cost = p * plan["benefit"] if plan else 0.0, self.cfg("cost")
+        reason = self._blocked_reason(sid, self.clock())
+        if self.mode != "adaptatif":
+            decision = f"mode {self.mode} : rien n'est proposé d'office"
+        elif self.pending:
+            decision = "difficulté probable : l'offre attend la fin de la phrase"
+        elif reason:
+            decision = SILENCE[reason]
+        elif not plan:
+            decision = "toutes les aides sont désactivées dans le profil"
+        else:
+            decision = "pas assez probable, ou aide pas assez utile" if score < cost else "aide à proposer"
+        return {"sent_id": sid, "p": round(p, 3), "start": round(start, 3), "features": f,
+                "situation": plan["situation"] if plan else None, "points": plan["points"] if plan else {},
+                "kind": KIND_LABELS[plan["kind"]] if plan else None, "why": plan["why"] if plan else None,
+                "benefit": plan["benefit"] if plan else 0.0, "score": round(score, 3), "cost": round(cost, 3),
+                "decision": decision}
 
     async def on_gaze_gap(self, msg: dict):
         """Regard perdu pendant un moment (mesuré par le navigateur)."""
         self.log("gaze_gap", dur_ms=msg.get("dur_ms"))
+        await self.pacing.on_gap(float(msg.get("dur_ms") or 0))
+
+    async def on_prompt_response(self, msg: dict):
+        """Réponse à « lue vite, à revoir ? » ou à « faire une pause ? »."""
+        await self.pacing.on_response(msg)
+
+    async def on_resume(self, msg: dict):
+        await self.pacing.on_resume()
 
     async def on_hint_shown(self, msg: dict):
         """Délai entre la fin de la fixation et l'affichage de l'indice (mesuré par le navigateur)."""
         self.log("hint_shown", sent_id=msg.get("sent_id"), latency_ms=msg.get("latency_ms"))
 
     # ---------------- points à revoir ----------------
-    def _point_data(self, source: str, sid: str | None, pid: str | None, wid: str | None = None) -> dict:
+    def point_data(self, source: str, sid: str | None, pid: str | None, wid: str | None = None) -> dict:
         """pid : tout le paragraphe (ou la diapo) ; sinon la phrase sid, et le terme wid s'il y en a un."""
         if not wid:
             pid = pid or self._slide_of_title(sid)
@@ -200,6 +255,7 @@ class Session:
         text = para["text"] if pid else self.doc["sentences"][sid]["text"]
         return {"doc": self.doc["id"], "group": self.group, "page": para.get("page"),
                 "title": para.get("title") or self.doc["title"], "text": text[:1500], "source": source,
+                "slide": bool(pid and para.get("page") and para.get("title")),     # toute une diapo
                 "term": clean_word(self.doc["words"][wid]["text"]) if wid else None}
 
     def _slide_of_title(self, sid: str | None) -> str | None:
@@ -221,13 +277,16 @@ class Session:
         if not sid and (not pid or not self.doc["paragraphs"][pid]["text"]):
             await self.send({"type": "notice", "text": "Regardez d'abord le passage à revoir."})
             return
-        key = sid or pid
-        old = self.marked.pop(key, None)
+        await self.mark(sid, pid)
+
+    async def mark(self, sid: str | None, pid: str | None, source: str = "marque"):
+        """Marque la phrase sid, ou tout le bloc pid ; retire la marque si elle y est déjà."""
+        old = self.marked.pop(sid or pid, None)
         if old:
             self._drop_point(old["point"]["id"], "démarqué")
         else:
-            point = self._create_point(self._point_data("marque", sid, pid))
-            self.marked[key] = {"point": point, "sent_id": sid}
+            point = self._create_point(self.point_data(source, sid, pid))
+            self.marked[sid or pid] = {"point": point, "sent_id": sid}
         self.log("mark", sent_id=sid, para_id=pid, page=self.page, on=not old)
         await self.send({"type": "marked", "sent_id": sid, "para_id": pid, "on": not old})
 
@@ -242,7 +301,8 @@ class Session:
         self.log("point_removed", id=pid, why=why)
 
     def _candidates(self) -> list[dict]:
-        """Points proposés en fin de séance : marqués et demandés cochés d'avance, aides acceptées non."""
+        """Points proposés en fin de séance : marqués et demandés cochés d'avance ; aides acceptées et
+        passages survolés non cochés."""
         out = [{"key": f"m:{k}", "checked": True, **m["point"]} for k, m in self.marked.items()]
         for o in self.offers.values():
             if o.get("outcome") not in ("manual", "accept"):
@@ -250,8 +310,9 @@ class Session:
             t, asked = o["target"], o["outcome"] == "manual"
             pid = t["para_id"] if t["level"] == "paragraph" else None
             out.append({"key": f"h:{o['help_id']}", "checked": asked,
-                        **self._point_data("demande" if asked else "aide", t["sent_id"], pid, t.get("word_id"))})
+                        **self.point_data("demande" if asked else "aide", t["sent_id"], pid, t.get("word_id"))})
         out += [{"key": f"q:{k}", "checked": True, **d} for k, d in self.asked.items()]
+        out += [{"key": f"s:{pid}", "checked": False, **d} for pid, d in self.pacing.candidates()]
         seen, unique = set(), []
         for c in sorted(out, key=lambda c: not c["checked"]):       # même passage : une seule ligne
             if c["text"] and (c["text"], c["term"]) not in seen:
@@ -267,6 +328,8 @@ class Session:
                 if c["key"] not in keep:
                     self._drop_point(self.marked[c["key"][2:]]["point"]["id"], "décoché")
             elif c["key"] in keep:
+                if c["source"] == "survol":           # coché : signaler ce passage était utile
+                    self.profile.on_skim(True)
                 self._create_point({k: c[k] for k in ("doc", "group", "page", "title", "text", "source", "term")})
         return sum(c["key"] in keep for c in candidates)
 
@@ -394,6 +457,7 @@ class Session:
             self.log("pending_dropped", sent_id=sid, why="règle non remplie au moment de l'offre")
             await self.send({"type": "hint_clear", "sent_id": sid})
             return None
+        await self.pacing.yield_to_help()
         self.state.mark_offered(sid)
         self.last_offer_t = now
         self.profile.on_offer()
@@ -568,7 +632,7 @@ class Session:
                  features=self.state.features(sid) if sid else None, request_windows=n_pos)
         self.profile.on_question()
         if self.points and sid:
-            self.asked[sid] = self._point_data("demande", sid, None)
+            self.asked[sid] = self.point_data("demande", sid, None)
         error = False
         try:
             answer = await answer_question(question, self.doc["title"], focus, context, self.qa,
@@ -636,6 +700,7 @@ class Session:
         if self.finished:
             return
         self.finished = True
+        self.pacing.finish()
         answers = msg.get("quiz", [])
         correct = sum(1 for q, a in zip(self.quiz, answers) if a == q["answer"])
         score = correct / len(self.quiz) if self.quiz else None

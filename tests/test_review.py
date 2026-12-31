@@ -6,7 +6,7 @@ import pytest
 
 from server import llm, main, review
 from server.profile import Profile
-from server.review import Points, bkt, cloze, parse_question
+from server.review import Points, bkt, cloze, label, parse_question
 from server.session import Session
 from server.slides import extract_slides, slides_document
 from tests.test_courses import app, run  # noqa: F401  (fixture)
@@ -357,3 +357,11 @@ def test_marking_a_slide_title_keeps_the_whole_slide(tmp_path):
 def test_a_question_must_stand_without_the_passage(asked, shown):
     q = parse_question(json.dumps({**json.loads(GOOD), "question": asked}))
     assert (q and q["q"]) == shown
+
+
+def test_a_whole_slide_is_named_by_its_title(tmp_path):
+    """Avant : « Les paramètres Les paramètres du modèle … »."""
+    s, _ = slide_session(tmp_path)
+    slide = s.doc["paragraphs"]["p1"]
+    assert label(s.point_data("marque", None, "p1")) == "Les paramètres"
+    assert label(s.point_data("marque", slide["sentences"][1], None)) != "Les paramètres"
