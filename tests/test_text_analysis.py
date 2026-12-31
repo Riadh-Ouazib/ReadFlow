@@ -4,7 +4,7 @@ import re
 import pytest
 
 from server.document import word_cost
-from server.text_analysis import analyse, hard_terms
+from server.text_analysis import _needs_previous, analyse, hard_terms
 
 
 def make_doc(*sentences, kinds=None):
@@ -143,3 +143,9 @@ def test_singular_keeps_words_that_naturally_end_with_s():
     from server.text_analysis import singular
     assert [singular(w) for w in ("gradients", "sinus", "biais", "corpus", "réseaux")] == \
         ["gradient", "sinus", "biais", "corpus", "réseau"]
+
+
+def test_an_item_of_a_list_does_not_refer_to_the_item_before():
+    """Sur les diapos, « il … ; » reprend le sujet de la liste, pas la puce précédente."""
+    assert not _needs_previous("il ralentit sur les mots rares ;")
+    assert _needs_previous("Il ralentit sur les mots rares.") and _needs_previous("ces mots sont rares ;")

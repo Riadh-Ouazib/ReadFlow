@@ -1,7 +1,7 @@
 """Outil d'analyse : les séances d'étude ne se mélangent pas à l'évaluation ; les révisions sont suivies."""
 import json
 
-from tools.analyze import analyze, review_progress
+from tools.analyze import analyze, by_situation, review_progress
 
 
 def write(path, events):
@@ -29,3 +29,21 @@ def test_review_progress_counts_right_answers_by_try(tmp_path):
         {"event": "review_shown", "id": "a"}, ans("a", False), ans("b", True), ans("a", True), ans("b", True)])
     assert analyze(f) is None
     assert review_progress([f]) == {1: (1, 2), 2: (2, 2)}
+
+
+def test_help_is_counted_by_situation(tmp_path):
+    offer = lambda i, s, other=None: {"event": "offer", "help_id": i, "situation": s, "kind": "k", "other": other, "target": {"sent_id": i}}  # noqa: E731
+    f = write(tmp_path / "a.jsonl", [
+        {"event": "start", "user": "u", "doc": "d", "mode": "adaptatif"},
+        offer("a", "terme"), {"event": "response", "help_id": "a", "action": "accept", "situation": "terme"},
+        {"event": "resolution", "help_id": "a", "situation": "terme", "resolved": True},
+        offer("b", "terme", other={"situation": "phrase"}),
+        {"event": "response", "help_id": "b", "action": "accept", "other": True, "situation": "phrase"},
+        offer("c", "lien"), {"event": "response", "help_id": "c", "action": "reject", "situation": "lien"},
+        {"event": "prompt_response", "kind": "survol", "action": "accept"},
+        {"event": "prompt_response", "kind": "survol", "action": "reject"}])
+    row = analyze(f)
+    assert (row["deux_boutons"], row["survols"], row["survols_acceptes"]) == (1, 2, 1)
+    assert by_situation([f]) == {"terme": {"offres": 1, "acceptees": 1, "efficaces": 1},
+                                 "phrase": {"offres": 1, "acceptees": 1, "efficaces": 0},
+                                 "lien": {"offres": 1, "acceptees": 0, "efficaces": 0}}

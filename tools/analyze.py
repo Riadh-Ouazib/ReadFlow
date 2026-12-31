@@ -29,7 +29,8 @@ COLUMNS = ["fichier", "participant", "document", "condition", "duree_s", "progre
            "offres", "acceptees", "refusees", "ignorees", "manuelles", "taux_accept",
            "efficaces", "inefficaces", "utile_oui", "utile_non",
            "precision", "rappel", "quiz", "tlx", "sus",
-           "usage", "cours", "affichage", "regard", "marques", "latence_indice_ms", "non_vues"]
+           "usage", "cours", "affichage", "regard", "marques", "latence_indice_ms", "non_vues",
+           "deux_boutons", "survols", "survols_acceptes"]
 
 
 def analyze(path: Path) -> dict | None:
@@ -78,7 +79,27 @@ def analyze(path: Path) -> dict | None:
         "marques": sum(1 if e["on"] else -1 for e in by["mark"]),
         "latence_indice_ms": round(statistics.median(latency)) if latency else None,
         "non_vues": sum(1 for e in by["response"] if e.get("seen") is False),
+        "deux_boutons": sum(1 for e in by["offer"] if e.get("other")),
+        "survols": len(skim := [e["action"] for e in by["prompt_response"] if e["kind"] == "survol"]),
+        "survols_acceptes": skim.count("accept"),
     }
+
+
+def by_situation(paths) -> dict[str, dict[str, int]]:
+    """Offres, acceptations et aides efficaces par situation. Avec deux boutons, la situation est celle que
+    le lecteur a choisie."""
+    out = defaultdict(lambda: {"offres": 0, "acceptees": 0, "efficaces": 0})
+    for path in paths:
+        ev = [json.loads(line) for line in path.open(encoding="utf-8") if line.strip()]
+        chosen = {e["help_id"]: e["situation"] for e in ev if e["event"] == "response" and e.get("situation")}
+        for e in ev:
+            if e["event"] == "offer" and e.get("situation"):
+                out[chosen.get(e["help_id"], e["situation"])]["offres"] += 1
+            elif e["event"] == "response" and e.get("situation"):
+                out[e["situation"]]["acceptees"] += e["action"] == "accept"
+            elif e["event"] == "resolution" and e.get("situation"):
+                out[e["situation"]]["efficaces"] += bool(e["resolved"])
+    return dict(out)
 
 
 def review_progress(paths) -> dict[int, tuple[int, int]]:
@@ -128,6 +149,12 @@ def main():
             vals = [r[c] for r in rs if r[c] is not None]
             parts.append(f"{c}={statistics.mean(vals):.2f}" if vals else f"{c}=-")
         print(f"  {cond:10} (n={len(rs)}) " + "  ".join(parts))
+
+    situations = by_situation(sorted(Path(a.logs).glob("*.jsonl")))
+    if situations:
+        print("\nAides proposées par situation :")
+        for name, n in sorted(situations.items(), key=lambda x: -x[1]["offres"]):
+            print(f"  {name:8} {n['offres']} proposée(s), {n['acceptees']} acceptée(s), {n['efficaces']} efficace(s)")
 
     study = [r for r in rows if r["usage"] == "cours"]
     if study:

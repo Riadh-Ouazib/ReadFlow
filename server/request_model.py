@@ -17,7 +17,7 @@ Modèle hiérarchique (peu de données par lecteur) :
 
 Ce modèle OBSERVE et ne décide pas (alpha = 0) tant que le modèle commun n'a pas été entraîné sur de
 vraies séances : appris sur des lecteurs simulés, il surestime beaucoup la probabilité de demande et
-n'améliore pas les décisions (voir docs/evaluation). Sa prédiction est toujours calculée et journalisée,
+n'améliore pas les décisions (voir docs/DOSSIER_EVALUATION.md). Sa prédiction est toujours calculée et journalisée,
 pour pouvoir le juger plus tard sur de vraies demandes.
 
 Biais de sélection : quand le système vient de proposer ou de donner une aide, le

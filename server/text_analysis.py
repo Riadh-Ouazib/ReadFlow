@@ -88,8 +88,11 @@ def _is_complex(text: str, n_words: int) -> bool:
 
 def _needs_previous(text: str) -> bool:
     """La phrase renvoie-t-elle à la précédente ? Au début (« Il… », « Par conséquent… ») ou par un
-    démonstratif (« ces poids », « ce phénomène »)."""
-    return bool(_POINTS_BACK.search(text)) or bool(_REFERS.match(text)) and not _IMPERSONAL.match(text)
+    démonstratif (« ces poids », « ce phénomène »). Dans une liste (« il … ; »), « il » reprend le sujet de la
+    liste, pas l'élément d'avant."""
+    if _POINTS_BACK.search(text):
+        return True
+    return bool(_REFERS.match(text)) and not _IMPERSONAL.match(text) and not text.rstrip().endswith(";")
 
 
 def analyse(doc: dict) -> dict:
