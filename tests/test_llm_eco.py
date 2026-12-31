@@ -14,7 +14,7 @@ CTX = "Un long paragraphe de contexte. " * 60
 class FakeClient:
     """Remplace l'API NVIDIA : garde les requêtes reçues."""
     def __init__(self, text="Une aide."):
-        self.calls, self.text = [], text
+        self.calls, self.text, self.tokens = [], text, 5
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
 
     async def create(self, **kw):
@@ -22,7 +22,7 @@ class FakeClient:
         if isinstance(self.text, Exception):
             raise self.text
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=self.text))],
-                               usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5))
+                               usage=SimpleNamespace(prompt_tokens=10, completion_tokens=self.tokens))
 
 
 @pytest.fixture
@@ -85,6 +85,23 @@ def test_errors_are_not_cached(api):
         ask()
     api.text = "Une aide."
     assert ask() == "Une aide."
+
+
+def test_an_answer_cut_by_the_limit_stops_at_a_whole_sentence(api):
+    """Vu dans le navigateur : « … cela montre que la mémoire n'est pas fig »."""
+    api.text = "La trace devient stable. Le facteur vaut 0.5 ici. Cela montre que la mémoire n'est pas fig"
+    api.tokens = llm.MAX_TOKENS_ECO[1]
+    assert ask() == "La trace devient stable. Le facteur vaut 0.5 ici."
+    api.text = "Une seule phrase trop longue qui ne finit jamais parce que la lim"
+    assert ask("reformulation") == "Une seule phrase trop longue qui ne finit jamais parce que la…"
+    assert asyncio.run(llm.answer_question("Et ?", "T", SENT, CTX, [])).endswith("lim")      # 180 permis : pas coupée
+    api.tokens = 180
+    assert asyncio.run(llm.answer_question("Et ?", "T", SENT, CTX, [])).endswith("que la…")
+
+
+def test_a_whole_answer_is_left_as_it_is(api):
+    api.text = "Mots, clés, utiles\nIls sont liés"
+    assert ask("mots_cles") == api.text
 
 
 def test_damaged_cache_file_is_ignored(api):

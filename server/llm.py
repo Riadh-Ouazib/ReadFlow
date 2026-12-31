@@ -248,7 +248,7 @@ async def generate_help(kind: str, doc_title: str, target_text: str, context: st
     USAGE["tokens_out"] += tout
     print(f"[LLM] {kind} {time.time() - t0:.1f}s {tin}->{tout} tokens "
           f"(total séance serveur : {USAGE['tokens_in']}+{USAGE['tokens_out']})")
-    text = clean_output(text)
+    text = clean_output(_whole_sentences(text) if tout >= max_tokens else text)
     if not text:
         raise HelpError("Aucune aide n'a pu être générée pour ce passage.")
     _remember(key, text)
@@ -301,7 +301,7 @@ async def answer_question(question: str, doc_title: str, focus_text: str, contex
     """Assistant : question libre, ancrée dans le passage regardé."""
     if _CLIENT is None:
         return (f"[Mode hors ligne] Réponse à « {question[:80]} » à propos de "
-                f"« {focus_text[:60]}… ». Ajoute une clé API dans .env pour une vraie réponse.")
+                f"« {focus_text[:60]}… ». Ajoutez une clé API dans .env pour une vraie réponse.")
     parts = [f"Document : {doc_title}", f"Contexte (paragraphes lus) :\n{context}",
              f"Passage regardé au moment de la question :\n{focus_text}",
              LEVEL_HINT.get(level, LEVEL_HINT["intermediaire"])]
@@ -324,7 +324,7 @@ async def answer_question(question: str, doc_title: str, focus_text: str, contex
     USAGE["tokens_in"] += tin
     USAGE["tokens_out"] += tout
     print(f"[LLM] question {time.time() - t0:.1f}s {tin}->{tout} tokens")
-    text = clean_output(text)
+    text = clean_output(_whole_sentences(text) if tout >= max_tokens else text)
     if not text:
         raise HelpError("Je n'ai pas pu répondre à cette question.")
     return text
@@ -359,6 +359,12 @@ async def write_question(title: str, text: str, context: str, term: str | None, 
     return raw
 
 
+def _whole_sentences(text: str) -> str:
+    """Réponse coupée par la limite de tokens : on garde les phrases entières, jamais un bout de mot."""
+    ends = [m.end() for m in re.finditer(r"[.!?…](?=\s|$)", text)]
+    return text[: ends[-1]] if ends else text.rsplit(" ", 1)[0] + "…"
+
+
 def clean_output(text: str) -> str:
     """Le panneau affiche du texte brut : on retire Markdown et LaTeX résiduels."""
     for pat, rep in _LATEX:
@@ -372,9 +378,9 @@ def clean_output(text: str) -> str:
 def _error_message(e: Exception) -> str:
     status = getattr(e, "status_code", None)
     if status == 429:
-        return "Le service d'aide est momentanément saturé. Réessaie dans quelques secondes."
+        return "Le service d'aide est momentanément saturé. Réessayez dans quelques secondes."
     if status in (401, 403):
-        return "Clé API refusée : vérifie la clé dans le fichier .env."
+        return "Clé API refusée : vérifiez la clé dans le fichier .env."
     if status:
         return f"Erreur de l'API ({status})."
     return "Impossible de joindre le service d'aide (connexion)."
@@ -385,4 +391,4 @@ def _mock(kind: str, target_text: str, term: str | None) -> str:
         words = [w.strip(".,;:()") for w in target_text.split() if len(w) > 7][:4]
         return ", ".join(words) + "\n(mode hors ligne : mots-clés approximatifs)"
     subject = f"« {term} »" if term else f"« {target_text[:70]}… »"
-    return f"[Mode hors ligne] {kind} pour {subject}. Ajoute une clé API dans .env pour une vraie aide."
+    return f"[Mode hors ligne] {kind} pour {subject}. Ajoutez une clé API dans .env pour une vraie aide."
