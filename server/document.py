@@ -17,7 +17,7 @@ except ImportError:      # sans wordfreq : seule la longueur compte
     zipf_frequency = None
 
 
-def word_cost(token: str) -> tuple[int, float, float]:
+def word_cost(token: str, lang: str = "fr") -> tuple[int, float, float]:
     """Coût de lecture RELATIF d'un mot (1 = mot moyen), d'après la littérature :
     le temps de fixation augmente avec la longueur du mot et quand sa fréquence
     baisse (Rayner 1998 ; New et al. 2007). Les mots très courts et fréquents
@@ -25,7 +25,7 @@ def word_cost(token: str) -> tuple[int, float, float]:
     Retourne (longueur, fréquence zipf 0-8, coût)."""
     w = clean_word(token).lower()
     n = len(w)
-    zipf = zipf_frequency(w, "fr") if (zipf_frequency and w) else 4.0
+    zipf = zipf_frequency(w, lang) if (zipf_frequency and w) else 4.0
     if zipf == 0 and w:      # mot absent du lexique : rare / technique (ex. « softmax »)
         zipf = 1.5
     cost = 1 + 0.06 * (n - 5) + 0.12 * (4.5 - zipf)
