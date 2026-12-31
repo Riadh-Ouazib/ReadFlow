@@ -85,3 +85,12 @@ const last = {line: 0, pos: 2, n: 8, idx: 2, move: 'regression', front: 3};
 const c = (y) => { const a = G.pickWord(m, 290, y, last, false); return [a.line, a.conf >= 0.7]; };
 console.log(JSON.stringify([c(198), c(192), c(176)]))""")
     assert out[0] == [2, True] and out[1] == [2, True] and out[2][1] is False
+
+
+def test_a_gaze_centred_on_a_nearby_line_is_never_doubtful():
+    """Retour à la ligne d'avant depuis le milieu d'une ligne : c'est le signal du « rappel du lien ». Un regard posé
+    au centre exact de cette ligne était ignoré (confiance 0,64)."""
+    out = js(TEXT + """
+const last = {line: 2, pos: 3, n: 8, idx: 19, move: 'forward', front: 2};
+console.log(JSON.stringify([1, 2, 3].map(l => { const a = G.pickWord(m, 290, 112 + 43 * l, last, false); return [a.line, a.conf >= 0.7]; })))""")
+    assert out == [[1, True], [2, True], [3, True]]

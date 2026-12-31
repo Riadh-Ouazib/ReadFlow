@@ -39,7 +39,7 @@
     if (i === last.line) return nearEnd ? 0.35 : 0.6;
     if (i === last.line + 1) return nearEnd ? 0.5 : 0.2;
     if (i > last.line && i <= last.front) return 0.2;
-    if (i === last.line - 1) return 0.1;
+    if (i === last.line - 1) return 0.15;   // à 0,1, un regard au centre exact de cette ligne était ignoré
     return 0.06;                     // plus loin, ou autre bloc d'une diapo
   }
 
