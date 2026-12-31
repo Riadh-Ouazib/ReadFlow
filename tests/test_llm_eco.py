@@ -1,0 +1,102 @@
+"""Mode économe (READFLOW_ECO=1) : prompts courts, pas de réflexion, cache gardé sur disque."""
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+import server.llm as llm
+from tests.test_adaptation import make_session
+
+SENT = "Les scores sont transformés en poids par une fonction softmax."
+CTX = "Un long paragraphe de contexte. " * 60
+
+
+class FakeClient:
+    """Remplace l'API NVIDIA : garde les requêtes reçues."""
+    def __init__(self, text="Une aide."):
+        self.calls, self.text = [], text
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+    async def create(self, **kw):
+        self.calls.append(kw)
+        if isinstance(self.text, Exception):
+            raise self.text
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=self.text))],
+                               usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5))
+
+
+@pytest.fixture
+def api(monkeypatch, tmp_path):
+    fake = FakeClient()
+    monkeypatch.setattr(llm, "PROVIDER", "nvidia")
+    monkeypatch.setattr(llm, "MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b")
+    monkeypatch.setattr(llm, "_CLIENT", fake)
+    monkeypatch.setattr(llm, "ECO", True)
+    monkeypatch.setattr(llm, "_cache", {})
+    monkeypatch.setattr(llm, "CACHE_PATH", tmp_path / "llm_cache.json")
+    return fake
+
+
+def ask(kind="explication", **kw):
+    args = dict(term=None, detail=1, difficulty=0.6)
+    args.update(kw)
+    return asyncio.run(llm.generate_help(kind, "Titre", SENT, CTX, **args))
+
+
+def test_eco_prompt_is_much_shorter(monkeypatch):
+    size = {}
+    for eco in (False, True):
+        monkeypatch.setattr(llm, "ECO", eco)
+        size[eco] = len(llm.system_prompt()) + len(llm.build_prompt("explication", "Titre", SENT, SENT, None, 1, 0.6))
+    assert size[True] < 0.6 * size[False]
+
+
+def test_eco_keeps_the_adaptation():
+    p = lambda **k: llm.build_prompt_eco("definition", "Titre", SENT, "", "softmax",  # noqa: E731
+                                         **{"detail": 1, "difficulty": 0.6, "level": "intermediaire", **k})
+    assert "softmax" in p() and SENT in p()
+    assert len({p(), p(detail=0), p(detail=2), p(level="debutant"), p(level="avance"), p(difficulty=0.9)}) == 6
+
+
+def test_eco_disables_reasoning_and_caps_output(api):
+    ask()
+    kw = api.calls[0]
+    assert kw["extra_body"]["chat_template_kwargs"]["enable_thinking"] is False
+    assert kw["max_tokens"] <= 150
+
+
+def test_same_help_is_never_paid_twice_even_after_restart(api, monkeypatch):
+    assert ask() == "Une aide."
+    monkeypatch.setattr(llm, "_cache", llm.load_cache())      # redémarrage du serveur
+    assert ask() == "Une aide."
+    assert len(api.calls) == 1
+
+
+def test_changing_model_does_not_reuse_old_answers(api, monkeypatch):
+    ask()
+    monkeypatch.setattr(llm, "MODEL", "autre/modele")
+    ask()
+    assert len(api.calls) == 2
+
+
+def test_errors_are_not_cached(api):
+    api.text = RuntimeError("panne")
+    with pytest.raises(llm.HelpError):
+        ask()
+    api.text = "Une aide."
+    assert ask() == "Une aide."
+
+
+def test_damaged_cache_file_is_ignored(api):
+    llm.CACHE_PATH.write_text("{abîmé", encoding="utf-8")
+    assert llm.load_cache() == {}
+
+
+def test_eco_context_is_only_the_previous_sentence(tmp_path, monkeypatch):
+    s, _ = make_session(tmp_path)
+    sids = list(s.doc["sentences"])
+    monkeypatch.setattr(llm, "ECO", True)
+    assert s._context(sids[3]) == s.doc["sentences"][sids[2]]["text"]
+    assert s._context(sids[0]) == ""
+    monkeypatch.setattr(llm, "ECO", False)
+    assert s.doc["paragraphs"][s.doc["sentences"][sids[3]]["para"]]["text"] in s._context(sids[3])

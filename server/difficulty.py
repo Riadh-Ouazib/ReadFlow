@@ -7,16 +7,18 @@ Indices calculés par phrase (voir l'état de l'art, section « implémentation 
              unité de coût), mesurée sur ses phrases lues d'une traite.
              Un mot long et rare n'est donc plus pris pour une difficulté.
   - f_reg  : régressions vers la phrase. Les retours à la ligne ("sweep") et le
-             petit recul correctif qui les suit ("corrective") ne comptent PAS.
+             petit recul correctif qui les suit ("corrective") ne comptent PAS, ni les
+             sauts d'un bloc à l'autre d'une diapo ("jump").
   - f_long : fixations longues (> 2 × la durée médiane du lecteur).
   - f_skip : part des mots de la phrase jamais fixés (indice de survol).
 
 Score : p = sigmoid(biais + w_time·f_time + w_reg·f_reg + w_long·f_long),
 ramené vers un a priori faible tant qu'il y a peu de fixations.
 
-Filtre d'état (état de l'art, axe 1) : le survol et le décrochage (mind wandering)
-donnent des sauts nombreux et PEU de régressions, le contraire d'une difficulté
-de compréhension. Dans ces cas, on ne propose pas d'aide.
+Filtre d'état (état de l'art, axe 1) : le survol et le regard figé donnent PEU de
+régressions, le contraire d'une difficulté de compréhension. Dans ces cas, on ne propose
+pas d'aide. On décrit ce qui est OBSERVÉ (« regard figé ») : on ne sait pas si le lecteur
+décroche vraiment (mind wandering).
 """
 import math
 import statistics
@@ -25,6 +27,7 @@ from dataclasses import dataclass, field
 
 PRIOR = 0.05            # probabilité de difficulté a priori
 MIN_EVIDENCE = 8        # nb de fixations pour faire pleinement confiance au score
+MIN_EVIDENCE_SLIDES = 5 # blocs de diapo plus courts qu'une phrase (à régler sur de vraies séances)
 DEFAULT_MS_PER_UNIT = 230
 DEFAULT_FIX_MS = 230
 REGRESSION_JUMP = 3     # recul d'au moins 3 mots = régression
@@ -47,8 +50,12 @@ class SentenceStats:
 
 
 class ReaderState:
-    def __init__(self, doc: dict):
+    def __init__(self, doc: dict, reading: dict | None = None):
+        """reading : vitesse mesurée aux séances précédentes ({ms_per_unit, fix_ms, n}), utilisée
+        tant que la séance en cours n'a pas assez de phrases de référence."""
         self.doc = doc
+        self.reading = reading or {}
+        self.min_evidence = MIN_EVIDENCE_SLIDES if doc.get("display") == "diapos" else MIN_EVIDENCE
         self.stats: dict[str, SentenceStats] = defaultdict(SentenceStats)
         self.fix_durations: list[float] = []
         self.ms_per_unit_samples: list[float] = []
@@ -64,12 +71,22 @@ class ReaderState:
     # ---------- références personnelles du lecteur ----------
     @property
     def median_fix(self) -> float:
-        return statistics.median(self.fix_durations[-200:]) if len(self.fix_durations) >= 10 else DEFAULT_FIX_MS
+        return statistics.median(self.fix_durations[-200:]) if len(self.fix_durations) >= 10 \
+            else self.reading.get("fix_ms", DEFAULT_FIX_MS)
 
     @property
     def baseline_ms_per_unit(self) -> float:
         s = self.ms_per_unit_samples
-        return statistics.median(s[-30:]) if len(s) >= 3 else DEFAULT_MS_PER_UNIT
+        return statistics.median(s[-30:]) if len(s) >= 3 \
+            else self.reading.get("ms_per_unit", DEFAULT_MS_PER_UNIT)
+
+    def measured_speed(self) -> dict | None:
+        """Vitesse mesurée pendant CETTE séance (None s'il n'y a pas assez de phrases)."""
+        n = len(self.ms_per_unit_samples)
+        if n < 3:
+            return None
+        return {"ms_per_unit": round(statistics.median(self.ms_per_unit_samples), 2),
+                "fix_ms": round(self.median_fix, 1), "n": n}
 
     # compatibilité (ancien nom)
     @property
@@ -92,7 +109,7 @@ class ReaderState:
         self._fix_run = self._fix_run + dur if cont else dur
         counted = max(0.0, min(dur, MAX_FIX_COUNTED_MS - (self._fix_run - dur)))
 
-        if (not cont and move not in ("sweep", "corrective") and self.last_word_idx >= 0
+        if (not cont and move not in ("sweep", "corrective", "jump") and self.last_word_idx >= 0
                 and idx <= self.last_word_idx - REGRESSION_JUMP):
             st.regressions += 1
 
@@ -138,11 +155,11 @@ class ReaderState:
         logit = (detector["bias"] + detector["w_time"] * f["f_time"]
                  + detector["w_reg"] * f["f_reg"] + detector["w_long"] * f["f_long"])
         p = sigmoid(logit)
-        evidence = min(1.0, self.stats[sid].n_fix / MIN_EVIDENCE)
+        evidence = min(1.0, self.stats[sid].n_fix / self.min_evidence)
         return evidence * p + (1 - evidence) * PRIOR, f
 
     def reading_state(self, sid: str) -> str:
-        """'lecture' | 'survol' | 'decrochage' (filtre d'état)."""
+        """'lecture' | 'survol' | 'regard_fige' (filtre d'état)."""
         st = self.stats[sid]
         f = self.features(sid)
         if st.regressions == 0 and f["f_skip"] > 0.6 and f["f_time"] < 0.5:
@@ -150,9 +167,9 @@ class ReaderState:
         if st.regressions == 0 and st.word_dwell and st.dwell_ms > 0:
             wid, wd = st.word_dwell.most_common(1)[0]
             # long regard figé sur un mot très fréquent (« le », « et »...) sans retour
-            # en arrière : plus probablement un décrochage qu'un mot difficile
+            # en arrière : ce n'est probablement pas ce mot qui est difficile
             if wd >= 0.5 * st.dwell_ms and self.doc["words"][wid].get("zipf", 4) >= 5.5:
-                return "decrochage"
+                return "regard_fige"
         return "lecture"
 
     # ---------- sur quoi porte l'aide ? ----------

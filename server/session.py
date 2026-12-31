@@ -22,9 +22,11 @@ from typing import Awaitable, Callable
 from . import llm
 from .difficulty import CANDIDATES, ReaderState
 from .document import clean_word
-from .llm import answer_question, generate_help
+from .llm import HelpError, answer_question, generate_help
 from .profile import KIND_LABELS, KINDS, Profile
 from .request_model import WINDOW_MS, RequestModel, window_features
+from .review import Points, label
+from .slides import CONTEXT_WORDS
 
 Send = Callable[[dict], Awaitable[None]]
 
@@ -52,12 +54,25 @@ class Session:
     def __init__(self, user: str, doc: dict, mode: str, send: Send,
                  profiles_dir: Path, logs_dir: Path, quiz: list | None = None,
                  clock: Callable[[], float] = time.time, settings: dict | None = None,
-                 debug: bool = False):
+                 debug: bool = False, profile_key: str | None = None, gaze_source: str = "mouse",
+                 course: str | None = None, group: str | None = None):
+        """profile_key : fichier de profil à utiliser (par défaut celui du lecteur). Permet de
+        séparer les conditions d'une évaluation, pour que l'une n'influence pas l'autre."""
         self.user, self.doc, self.mode, self.send = user, doc, mode, send
         self.quiz = quiz or []
         self.clock = clock
-        self.state = ReaderState(doc)
-        self.profile = Profile(user, profiles_dir)
+        self.profile = Profile(profile_key or user, profiles_dir, course=course)
+        self.course, self.gaze_source = course, gaze_source
+        self.group = group or doc["id"]          # PDF d'origine (un long texte est découpé en parties)
+        self.display = doc.get("display", "texte")
+        self._speed_key = f"{gaze_source}/{self.display}"
+        # Points à revoir : seulement pour les cours du lecteur (les textes de démonstration servent
+        # à l'évaluation, où une révision fausserait la comparaison entre conditions).
+        self.points = Points(self.profile) if course not in (None, "demo") else None
+        self.marked: dict[str, dict] = {}     # passages marqués « à revoir » : clé -> point
+        self.asked: dict[str, dict] = {}      # passages d'une question à l'assistant
+        self.points_saved = False
+        self.state = ReaderState(doc, reading=self.profile.data["reading"].get(self._speed_key))
         self.offers: dict[str, dict] = {}
         self.last_offer_t = -1e9
         self.open_offer: str | None = None
@@ -66,6 +81,7 @@ class Session:
         self.watch: list[dict] = []           # aides acceptées dont on suit l'effet
         self.t_start = clock()
         self.finished = False
+        self.page: int | None = None          # diapo affichée (mode diapos)
         self.debug = debug
         self.settings: dict = {}
         self.set_settings(settings or {})
@@ -77,7 +93,8 @@ class Session:
         stamp = time.strftime("%Y%m%d-%H%M%S")
         self.log_path = logs_dir / f"{user}_{doc['id']}_{mode}_{stamp}.jsonl"
         self.log_file = open(self.log_path, "a", encoding="utf-8")
-        self.log("start", user=user, mode=mode, doc=doc["id"], llm=llm.PROVIDER, model=llm.MODEL,
+        self.log("start", schema=2, course=course, display=self.display, gaze_source=gaze_source,
+                 usage="evaluation" if course in (None, "demo") else "cours", eco=llm.ECO, user=user, mode=mode, doc=doc["id"], llm=llm.PROVIDER, model=llm.MODEL,
                  settings=self.settings, profile=self.profile.data)
 
     # ---------------- réglages (tests / démo) ----------------
@@ -103,8 +120,39 @@ class Session:
     def close(self):
         if self.log_file.closed:
             return
+        if self.points and not self.points_saved:       # onglet fermé trop tôt : on garde l'essentiel
+            self._save_points([c["key"] for c in self._candidates() if c["checked"]])
+        self._learn_labels([p["sent_id"] for p in self.marked.values() if p["sent_id"]])
+        self.profile.on_reading_speed(self._speed_key, self.state.measured_speed())
+        self._save_position()
         self.log("end", profile=self.profile.data, progress=round(self.state.progress(), 3))
         self.log_file.close()
+
+    def _save_position(self):
+        if not self.course:
+            return
+        before = self.profile.course_data["progress"].get(self.doc["id"], {}).get("seen", 0)
+        if self.display == "diapos":
+            if self.page:
+                self.profile.on_position(self.doc["id"], self.group, max(before, self.page),
+                                         len(self.doc["paragraphs"]), page=self.page)
+            return
+        self.profile.on_position(self.doc["id"], self.group, max(before, self.state.max_word_idx + 1),
+                                 len(self.doc["words"]))
+
+    async def on_page(self, msg: dict):
+        """Changement de diapo : le regard repart de zéro, et la place est retenue tout de suite."""
+        page = msg.get("page")
+        if self.display != "diapos" or not isinstance(page, int) or not 1 <= page <= len(self.doc["paragraphs"]):
+            return
+        self.log("page", page=page, prev=self.page, dur_ms=msg.get("dur_ms"))
+        self.page = page
+        self.state.current_sent = None
+        if self.pending:                               # la diapo est quittée : aide abandonnée
+            sid, self.pending = self.pending["sid"], None
+            self.log("pending_dropped", sent_id=sid, why="diapo quittée")
+            await self.send({"type": "hint_clear", "sent_id": sid})
+        self._save_position()
 
     # ------------------------------------------------------------------
     async def handle(self, msg: dict):
@@ -126,23 +174,119 @@ class Session:
         if self.mode == "adaptatif":
             await self._decide(sid)
 
+    async def on_gaze_gap(self, msg: dict):
+        """Regard perdu pendant un moment (mesuré par le navigateur)."""
+        self.log("gaze_gap", dur_ms=msg.get("dur_ms"))
+
+    async def on_hint_shown(self, msg: dict):
+        """Délai entre la fin de la fixation et l'affichage de l'indice (mesuré par le navigateur)."""
+        self.log("hint_shown", sent_id=msg.get("sent_id"), latency_ms=msg.get("latency_ms"))
+
+    # ---------------- points à revoir ----------------
+    def _point_data(self, source: str, sid: str | None, pid: str | None, wid: str | None = None) -> dict:
+        """pid : tout le paragraphe (ou la diapo) ; sinon la phrase sid, et le terme wid s'il y en a un."""
+        if not wid:
+            pid = pid or self._slide_of_title(sid)
+        para = self.doc["paragraphs"][pid or self.doc["sentences"][sid]["para"]]
+        text = para["text"] if pid else self.doc["sentences"][sid]["text"]
+        return {"doc": self.doc["id"], "group": self.group, "page": para.get("page"),
+                "title": para.get("title") or self.doc["title"], "text": text[:1500], "source": source,
+                "term": clean_word(self.doc["words"][wid]["text"]) if wid else None}
+
+    def _slide_of_title(self, sid: str | None) -> str | None:
+        """Titre d'une diapo : c'est toute la diapo qui est visée (un titre seul ne dit rien)."""
+        s = self.doc["sentences"].get(sid)
+        return s["para"] if s and s.get("kind") == "title" else None
+
+    async def on_mark(self, msg: dict):
+        """« À revoir » (touche R) : le passage regardé ou sélectionné, sinon toute la diapo. Un
+        second appui retire la marque."""
+        if not self.points:
+            return
+        sid = msg.get("sent_id") if msg.get("sent_id") in self.doc["sentences"] else self.state.current_sent
+        pid = self._slide_of_title(sid)
+        if pid:
+            sid = None
+        elif not sid and self.page:
+            pid = f"p{self.page - 1}"
+        if not sid and (not pid or not self.doc["paragraphs"][pid]["text"]):
+            await self.send({"type": "notice", "text": "Regardez d'abord le passage à revoir."})
+            return
+        key = sid or pid
+        old = self.marked.pop(key, None)
+        if old:
+            self._drop_point(old["point"]["id"], "démarqué")
+        else:
+            point = self._create_point(self._point_data("marque", sid, pid))
+            self.marked[key] = {"point": point, "sent_id": sid}
+        self.log("mark", sent_id=sid, para_id=pid, page=self.page, on=not old)
+        await self.send({"type": "marked", "sent_id": sid, "para_id": pid, "on": not old})
+
+    def _create_point(self, data: dict) -> dict:
+        point = self.points.add(data)
+        self.log("point_created", id=point["id"], source=data["source"], page=data["page"], text=data["text"][:200],
+                 term=data["term"])
+        return point
+
+    def _drop_point(self, pid: str, why: str):
+        self.points.remove(pid)
+        self.log("point_removed", id=pid, why=why)
+
+    def _candidates(self) -> list[dict]:
+        """Points proposés en fin de séance : marqués et demandés cochés d'avance, aides acceptées non."""
+        out = [{"key": f"m:{k}", "checked": True, **m["point"]} for k, m in self.marked.items()]
+        for o in self.offers.values():
+            if o.get("outcome") not in ("manual", "accept"):
+                continue
+            t, asked = o["target"], o["outcome"] == "manual"
+            pid = t["para_id"] if t["level"] == "paragraph" else None
+            out.append({"key": f"h:{o['help_id']}", "checked": asked,
+                        **self._point_data("demande" if asked else "aide", t["sent_id"], pid, t.get("word_id"))})
+        out += [{"key": f"q:{k}", "checked": True, **d} for k, d in self.asked.items()]
+        seen, unique = set(), []
+        for c in sorted(out, key=lambda c: not c["checked"]):       # même passage : une seule ligne
+            if c["text"] and (c["text"], c["term"]) not in seen:
+                seen.add((c["text"], c["term"]))
+                unique.append(c)
+        return unique
+
+    def _save_points(self, keep: list[str]) -> int:
+        self.points_saved, keep = True, set(keep)
+        candidates = self._candidates()
+        for c in candidates:
+            if c["key"].startswith("m:"):
+                if c["key"] not in keep:
+                    self._drop_point(self.marked[c["key"][2:]]["point"]["id"], "décoché")
+            elif c["key"] in keep:
+                self._create_point({k: c[k] for k in ("doc", "group", "page", "title", "text", "source", "term")})
+        return sum(c["key"] in keep for c in candidates)
+
+    async def on_save_points(self, msg: dict):
+        if not self.points or self.points_saved:
+            return
+        n = self._save_points([k for k in msg.get("keep") or [] if isinstance(k, str)])
+        await self.send({"type": "points_saved", "count": n})
+
     async def on_calibration(self, msg: dict):
         self.log("calibration", **{k: v for k, v in msg.items() if k not in ("type", "text")})
 
     # ---------------- BOUCLE COURTE : décision ----------------
     def _warmed_up(self, now: float) -> bool:
-        return (now - self.t_start >= self.cfg("warmup")
-                and len(self.state.ms_per_unit_samples) >= self.cfg("min_baseline"))
+        return now - self.t_start >= self.cfg("warmup") and self._speed_known()
+
+    def _speed_known(self) -> bool:
+        return bool(self.state.reading) or len(self.state.ms_per_unit_samples) >= self.cfg("min_baseline")
 
     def _blocked_reason(self, sid: str, now: float) -> str | None:
         """Pourquoi on ne peut pas proposer d'aide maintenant (None = on peut)."""
         if now - self.t_start < self.cfg("warmup"):
             return "echauffement"
-        if (len(self.state.ms_per_unit_samples) < self.cfg("min_baseline")
-                and self.state.stats[sid].regressions < REREAD_OVERRIDE):
+        if not self._speed_known() and self.state.stats[sid].regressions < REREAD_OVERRIDE:
             return "vitesse_inconnue"
         if sid in self.state.offered:
             return "deja_proposee"
+        if not self.doc["sentences"][sid].get("auto", True):
+            return "bloc_court"
         if self.open_offer:
             return "offre_ouverte"
         if now - self.last_offer_t < self.cfg("cooldown"):
@@ -177,7 +321,7 @@ class Session:
                 await self._offer(ps, now, force=force)
             return
         reason = self._blocked_reason(sid, now)
-        if reason in ("deja_proposee", "offre_ouverte"):
+        if reason in ("deja_proposee", "offre_ouverte", "bloc_court"):
             return
         p_diff, feats = self.state.score(sid, self.profile.detector)
         if reason:
@@ -263,17 +407,19 @@ class Session:
             return
         offer["outcome"] = action
         self.open_offer = None
-        self.log("response", help_id=offer["help_id"], action=action, via=msg.get("via"),
+        seen = msg.get("seen") is not False
+        self.log("response", help_id=offer["help_id"], action=action, via=msg.get("via"), seen=seen,
                  latency=self.clock() - offer["t"])
         # BOUCLE LONGUE : mise à jour du profil
-        self.profile.on_outcome(offer["kind"], action, offer["features"], self._term(offer["target"]))
+        term = self._term(offer["target"])
+        p_term = self.profile.terms.get((term or "").lower())
+        self.profile.on_outcome(offer["kind"], action, offer["features"], term, seen=seen)
         if action == "accept":
             await self.send({"type": "help_loading", "help_id": offer["help_id"], "kind": offer["kind"],
                              "label": KIND_LABELS[offer["kind"]], "target": offer["target"]})
-            content = await offer["task"] if offer["task"] else await self._generate(
-                offer["kind"], offer["target"], offer["difficulty"])
-            await self._send_content(offer["help_id"], offer["kind"], offer["target"], content)
-            self._start_watch(offer)
+            work = offer["task"] or self._generate(offer["kind"], offer["target"], offer["difficulty"])
+            if await self._deliver(offer["help_id"], offer["kind"], offer["target"], work, p_term):
+                self._start_watch(offer)
         elif offer["task"]:
             offer["task"].cancel()
         await self._send_profile()
@@ -318,34 +464,48 @@ class Session:
         if msg.get("here"):
             await self._help_here()
             return
-        wid, sid = msg.get("word_id"), msg.get("sent_id")
+        wid, sid, pid = msg.get("word_id"), msg.get("sent_id"), msg.get("para_id")
+        if pid in self.doc["paragraphs"] and self.doc["paragraphs"][pid]["sentences"]:
+            wid, sid = None, self.doc["paragraphs"][pid]["sentences"][0]
+        else:
+            pid = None
         if wid and wid not in self.doc["words"]:
             return
         if wid and not sid:
             sid = self.doc["words"][wid]["sent"]
         if sid not in self.doc["sentences"]:
             return
-        pid = self.doc["sentences"][sid]["para"]
-        level = "word" if wid else "sentence"
+        level = "paragraph" if pid else "word" if wid else "sentence"
+        pid = pid or self.doc["sentences"][sid]["para"]
         target = {"level": level, "sent_id": sid, "para_id": pid, "word_id": wid}
         kind = msg.get("kind") if msg.get("kind") in KINDS else self.profile.best_kind(CANDIDATES[level])
-        feats = self.state.features(sid) if self.mode == "adaptatif" else None
-        term = self._term(target)
+        feats = self.state.features(sid) if self.mode == "adaptatif" and level != "paragraph" else None
+        term = self._term(target) if kind == "definition" else None
+        p_term = self.profile.terms.get((term or "").lower())
 
         help_id = uuid.uuid4().hex[:8]
         self.offers[help_id] = {"help_id": help_id, "kind": kind, "target": target, "sid": sid,
                                 "features": feats, "t": self.clock(), "outcome": "manual"}
         self.log("manual_request", help_id=help_id, kind=kind, target=target, features=feats)
-        self.profile.on_manual_request(kind, feats, term if kind == "definition" else None)
+        self.profile.on_manual_request(kind, feats, term)
         await self.send({"type": "help_loading", "help_id": help_id, "kind": kind,
                          "label": KIND_LABELS[kind], "target": target})
-        content = await self._generate(kind, target, 0.5)
-        await self._send_content(help_id, kind, target, content)
+        await self._deliver(help_id, kind, target, self._generate(kind, target, 0.5), p_term)
         await self._send_profile()
 
     async def _help_here(self):
         """Bouton « Aide ici » : aide sur ce que le lecteur regarde, type choisi par le profil."""
         sid = self.state.current_sent
+        if not sid and self.page:                      # diapo affichée, regard pas encore posé
+            pid = f"p{self.page - 1}"
+            if not self.doc["paragraphs"][pid]["sentences"]:
+                await self.send({"type": "notice",
+                                 "text": "Cette diapo est une image : je ne peux pas encore l'expliquer."})
+                return
+            kinds = self.profile.enabled(CANDIDATES["paragraph"])
+            await self.on_manual_help({"para_id": pid, "kind": self.profile.best_kind(kinds) if kinds else "resume",
+                                       "_labelled": True})
+            return
         if not sid:
             await self.send({"type": "notice", "text": "Regardez d'abord le passage sur lequel vous voulez de l'aide."})
             return
@@ -371,11 +531,11 @@ class Session:
         sid = msg.get("sent_id") if msg.get("sent_id") in self.doc["sentences"] else self.state.current_sent
         selection = (msg.get("selection") or "").strip()[:600]
         if sid:
-            pid = self.doc["sentences"][sid]["para"]
             focus = selection or self.doc["sentences"][sid]["text"]
-            keys = list(self.doc["paragraphs"])
-            i = keys.index(pid)
-            context = "\n\n".join(self.doc["paragraphs"][k]["text"] for k in keys[max(0, i - 1): i + 1])
+            context = self._context(sid)
+        elif self.page:
+            focus = selection or self.doc["paragraphs"][f"p{self.page - 1}"]["text"] or "(diapo sans texte : une image)"
+            context = ""
         else:
             focus = selection or "(début de la lecture)"
             context = "\n\n".join(p["text"] for p in list(self.doc["paragraphs"].values())[:2])
@@ -383,12 +543,19 @@ class Session:
         self.log("question", qid=qid, question=question, sent_id=sid, selection=selection,
                  features=self.state.features(sid) if sid else None, request_windows=n_pos)
         self.profile.on_question()
-        answer = await answer_question(question, self.doc["title"], focus, context, self.qa,
-                                       self.profile.level)
-        self.qa.append((question, answer))
-        self.last_help_t = self.clock()
-        self.log("answer", qid=qid, answer=answer)
-        await self.send({"type": "answer", "qid": qid, "question": question, "answer": answer,
+        if self.points and sid:
+            self.asked[sid] = self._point_data("demande", sid, None)
+        error = False
+        try:
+            answer = await answer_question(question, self.doc["title"], focus, context, self.qa,
+                                           self.profile.level)
+            self.qa.append((question, answer))
+            self.last_help_t = self.clock()
+            self.log("answer", qid=qid, answer=answer)
+        except HelpError as e:
+            answer, error = str(e), True
+            self.log("help_error", qid=qid, text=answer)
+        await self.send({"type": "answer", "qid": qid, "question": question, "answer": answer, "error": error,
                          "sent_id": sid, "focus": focus[:200]})
         await self._send_profile()
 
@@ -454,6 +621,7 @@ class Session:
             # SUS : items impairs (positifs) v-1, items pairs (négatifs) 5-v ; × 2.5 -> 0..100
             sus_score = 2.5 * sum((v - 1) if i % 2 == 0 else (5 - v) for i, v in enumerate(sus))
         labels = [s for s in msg.get("difficult_sentences", []) if s in self.doc["sentences"]]
+        self._learn_labels(labels)
         offered = sorted({o["sid"] for o in self.offers.values()
                           if o.get("outcome") != "manual" and "sid" in o})
         duration = round(self.clock() - self.t_start, 1)
@@ -472,12 +640,35 @@ class Session:
             "accepted": sum(1 for o in c if o.get("outcome") == "accept"),
             "manual": sum(1 for o in c if o.get("outcome") == "manual"),
             "hits": len(set(offered) & set(labels)), "labelled": len(labels),
+            **({"points": [{"key": p["key"], "checked": p["checked"], "source": p["source"], "page": p["page"],
+                            "title": p["title"], "label": label(p)} for p in self._candidates()]}
+               if self.points else {}),
         })
 
     # ---------------- helpers ----------------
     def _term(self, target: dict) -> str | None:
         wid = target.get("word_id")
         return clean_word(self.doc["words"][wid]["text"]) if wid else None
+
+    def _context(self, sid: str) -> str:
+        """Texte donné au LLM autour de la phrase : paragraphe précédent + paragraphe courant,
+        ou seulement la phrase précédente en mode économe."""
+        sents, paras = self.doc["sentences"], self.doc["paragraphs"]
+        if self.display == "diapos":              # titre + bloc précédent, ou titre + reste de la diapo
+            para = paras[sents[sid]["para"]]
+            i = para["sentences"].index(sid)
+            others = para["sentences"][max(0, i - 1): i] if llm.ECO else [s for s in para["sentences"] if s != sid]
+            texts = [sents[s]["text"] for s in others if sents[s]["text"] != para["title"]]
+            words = " ".join(texts).split()[:CONTEXT_WORDS]
+            title = para["title"] if para["title"] != sents[sid]["text"] else None
+            return ". ".join(x for x in (title, " ".join(words)) if x)
+        if llm.ECO:
+            keys = list(sents)
+            i = keys.index(sid)
+            return sents[keys[i - 1]]["text"] if i else ""
+        keys = list(paras)
+        i = keys.index(sents[sid]["para"])
+        return "\n\n".join(paras[k]["text"] for k in keys[max(0, i - 1): i + 1])
 
     async def _generate(self, kind: str, target: dict, difficulty: float) -> str:
         sents, paras = self.doc["sentences"], self.doc["paragraphs"]
@@ -486,13 +677,33 @@ class Session:
             target_text = paras[pid]["text"]
         else:
             target_text = sents[target["sent_id"]]["text"]
-        # contexte = paragraphe précédent + paragraphe courant
-        keys = list(paras)
-        i = keys.index(pid)
-        context = "\n\n".join(paras[k]["text"] for k in keys[max(0, i - 1): i + 1])
-        return await generate_help(kind, self.doc["title"], target_text, context,
+        return await generate_help(kind, self.doc["title"], target_text, self._context(target["sent_id"]),
                                    self._term(target), self.profile.detail, difficulty,
                                    level=self.profile.level)
+
+    def _learn_labels(self, sids: list[str]):
+        """Passages marqués difficiles : utiles seulement s'ils ont été lus, et si une réponse à une
+        aide ne les a pas déjà fait compter."""
+        if self.mode != "adaptatif":
+            return
+        done = {o["sid"] for o in self.offers.values() if o.get("outcome") in ("accept", "reject", "manual")}
+        self.profile.learn_labels([(self.state.features(s), 1) for s in sids
+                                   if s not in done and s in self.state.stats and self.state.stats[s].n_fix])
+
+    async def _deliver(self, help_id: str, kind: str, target: dict, work: Awaitable[str],
+                       p_term: float | None) -> bool:
+        """Attend le contenu puis l'envoie. En cas de panne : message d'erreur, et rien n'est appris."""
+        try:
+            content = await work
+        except HelpError as e:
+            if kind == "definition":
+                self.profile.restore_term(self._term(target), p_term)
+            self.log("help_error", help_id=help_id, kind=kind, text=str(e))
+            await self.send({"type": "help_error", "help_id": help_id, "kind": kind,
+                             "label": KIND_LABELS[kind], "target": target, "text": str(e)})
+            return False
+        await self._send_content(help_id, kind, target, content)
+        return True
 
     async def _send_content(self, help_id: str, kind: str, target: dict, content: str):
         self.last_help_t = self.clock()

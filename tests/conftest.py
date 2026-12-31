@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 
 os.environ["READFLOW_LLM"] = "mock"   # jamais d'appel API payant pendant les tests
+os.environ["READFLOW_ECO"] = "0"     # les tests ne dépendent pas du .env
 
 import pytest  # noqa: E402
 

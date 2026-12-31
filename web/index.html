@@ -7,111 +7,148 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Literata:opsz,wght@7..72,400;7..72,600&display=swap" rel="stylesheet">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%279%27 fill=%27%234c5fe0%27/%3E%3Cellipse cx=%2716%27 cy=%2716%27 rx=%2710%27 ry=%277%27 fill=%27white%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%273.5%27 fill=%27%234c5fe0%27/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-  <!-- ============ Écran de départ ============ -->
-  <section id="setup" class="screen">
-    <div class="setup-card" id="setup-card">
-     <div class="setup-layout">
-     <div class="setup-main">
+  <!-- ============ Accueil : mes cours, puis un cours ============ -->
+  <section id="home" class="home">
+    <header class="home-top">
       <div class="brand big"><span class="logo" aria-hidden="true"></span>ReadFlow</div>
-      <p class="tagline">Une aide à la lecture qui suit votre regard et apprend ce qui vous aide.</p>
+      <label class="reader-name">Lecteur
+        <input id="user" autocomplete="off" maxlength="40" placeholder="votre prénom"></label>
+    </header>
 
-      <div class="form-grid">
-        <label class="field">Identifiant du participant
-          <input id="user" value="test" autocomplete="off">
-        </label>
-        <label class="field">Votre niveau dans le domaine
-          <select id="level">
-            <option value="debutant">Débutant</option>
-            <option value="intermediaire" selected>Intermédiaire</option>
-            <option value="avance">Avancé</option>
-          </select>
-        </label>
-        <label class="field span2">Document
-          <select id="doc"></select>
-        </label>
+    <div id="view-courses" hidden>
+      <h1>Mes cours</h1>
+      <p class="tagline">Une aide à la lecture qui suit votre regard, et qui reprend vos difficultés à la séance suivante.</p>
+      <div class="cards" id="course-cards"></div>
+      <form id="new-course" class="new-course">
+        <input id="new-course-name" maxlength="60" placeholder="Nom du cours, par exemple IA-ADAPT" aria-label="Nom du nouveau cours">
+        <button class="btn" type="submit">Nouveau cours</button>
+      </form>
+    </div>
+
+    <div id="view-course" hidden>
+      <button class="back" id="course-back" type="button">← Mes cours</button>
+      <div class="course-head">
+        <h1 id="course-name"></h1>
+        <details class="menu" id="course-menu"><summary aria-label="Actions sur le cours" title="Actions sur le cours">⋯</summary>
+          <div class="menu-pop">
+            <button type="button" id="course-rename">Renommer</button>
+            <button type="button" id="course-delete" class="danger">Supprimer le cours</button>
+          </div></details>
+      </div>
+      <div class="course-actions" id="course-actions">
+        <button class="btn primary" id="resume-btn" type="button" hidden></button>
+        <button class="btn" id="review-btn" type="button" hidden></button>
       </div>
 
-      <fieldset class="field span2">
-        <legend>Condition</legend>
-        <div class="choice-row" id="mode">
-          <label class="choice"><input type="radio" name="mode" value="adaptatif" checked>
-            <b>Adaptatif</b><small>Aides proposées au bon moment + à la demande</small></label>
-          <label class="choice"><input type="radio" name="mode" value="manuel">
-            <b>Manuel</b><small>Aides seulement à la demande</small></label>
-          <label class="choice"><input type="radio" name="mode" value="controle">
-            <b>Contrôle</b><small>Lecture sans aide</small></label>
+      <section class="block">
+        <div class="block-head"><h2 id="docs-title">Documents</h2>
+          <button type="button" class="btn small" id="import-btn">
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M5 20h14"/></svg>Ajouter un PDF</button>
+          <input type="file" id="pdf-input" accept="application/pdf,.pdf" hidden></div>
+        <ul class="docs" id="docs"></ul>
+      </section>
+
+      <section class="block" id="points-block">
+        <div class="block-head"><h2>Points à revoir</h2></div>
+        <ul class="points" id="points"></ul>
+      </section>
+
+      <details class="block session-settings" id="session-settings">
+        <summary><h2>Réglages de la séance</h2><span class="muted small" id="settings-line"></span></summary>
+        <div class="form-grid">
+          <label class="field">Votre niveau dans ce domaine
+            <select id="level">
+              <option value="debutant">Débutant</option>
+              <option value="intermediaire" selected>Intermédiaire</option>
+              <option value="avance">Avancé</option>
+            </select>
+          </label>
+          <label class="field">Source du regard
+            <select id="gaze">
+              <option value="mouse">Souris (simulation)</option>
+              <option value="mouse_noisy">Souris + bruit d'eye tracker (test)</option>
+              <option value="relay">Souris via le serveur (test du chemin Tobii)</option>
+              <option value="tobii">Tobii</option>
+            </select>
+          </label>
         </div>
-      </fieldset>
-
-      <div class="form-grid">
-        <label class="field">Source du regard
-          <select id="gaze">
-            <option value="mouse">Souris (simulation)</option>
-            <option value="mouse_noisy">Souris + bruit d'eye tracker (test)</option>
-            <option value="relay">Souris via le serveur (test du chemin Tobii)</option>
-            <option value="tobii">Tobii</option>
-          </select>
-        </label>
-        <label class="check"><input type="checkbox" id="calib-check"> Vérifier la calibration (5 points)</label>
-      </div>
-
-      <button id="start" class="btn primary wide">Commencer la lecture</button>
-      <button id="personalize" class="btn ghost wide" aria-expanded="false" aria-controls="onboarding">Indiquer mes préférences (facultatif, 1 min)</button>
-      <p class="hint" id="setup-hint">Avec la souris, suivez le texte avec le pointeur comme avec un doigt.
-        Avec le Tobii, passez le navigateur en plein écran (F11) avant de commencer.</p>
-      <p class="hint small" id="llm-info"></p>
-     </div>
-
-     <!-- Préférences déclarées (facultatif) : s'ouvrent dans la même carte -->
-     <div class="setup-prefs" id="onboarding" hidden>
+        <fieldset class="field">
+          <legend>Condition</legend>
+          <div class="choice-row" id="mode">
+            <label class="choice"><input type="radio" name="mode" value="adaptatif" checked>
+              <b>Adaptatif</b><small>Aides proposées au bon moment + à la demande</small></label>
+            <label class="choice"><input type="radio" name="mode" value="manuel">
+              <b>Manuel</b><small>Aides seulement à la demande</small></label>
+            <label class="choice"><input type="radio" name="mode" value="controle">
+              <b>Contrôle</b><small>Lecture sans aide</small></label>
+          </div>
+        </fieldset>
+        <label class="check"><input type="checkbox" id="calib-check"> Vérifier la calibration (5 points) avant de lire</label>
+        <p class="hint">Avec la souris, suivez le texte avec le pointeur comme avec un doigt.
+          Avec le Tobii, passez le navigateur en plein écran (F11) avant de commencer.</p>
+        <button id="personalize" type="button" class="btn small" aria-expanded="false" aria-controls="onboarding">Indiquer mes préférences (facultatif, 1 min)</button>
+        <div class="setup-prefs" id="onboarding" hidden>
       <div class="prefs-head">
-        <h2>Vos préférences</h2>
-        <button class="btn ghost small" id="ob-reset" type="button">Effacer</button>
+      <h2>Vos préférences</h2>
+      <button class="btn ghost small" id="ob-reset" type="button">Effacer</button>
       </div>
       <p class="lead">Un point de départ : ReadFlow les ajustera ensuite d'après votre lecture et vos réactions
-        aux aides. Tout reste modifiable dans l'onglet « Profil ».</p>
+      aux aides. Tout reste modifiable dans l'onglet « Profil ».</p>
       <div class="ob-block">
-        <div class="ob-title">Les aides qui vous aident le plus</div>
-        <div class="chips" id="ob-like"></div>
+      <div class="ob-title">Les aides qui vous aident le plus</div>
+      <div class="chips" id="ob-like"></div>
       </div>
       <div class="ob-block">
-        <div class="ob-title">Celles que vous préférez éviter</div>
-        <div class="chips" id="ob-avoid"></div>
+      <div class="ob-title">Celles que vous préférez éviter</div>
+      <div class="chips" id="ob-avoid"></div>
       </div>
       <div class="ob-block">
-        <div class="ob-title">À quelle fréquence voulez-vous qu'on vous propose de l'aide ?</div>
-        <div class="segmented" id="ob-frequency">
-          <button data-v="rare">Seulement si je bloque</button><button data-v="normal" class="on">Normalement</button><button data-v="souvent">Souvent</button>
+      <div class="ob-title">À quelle fréquence voulez-vous qu'on vous propose de l'aide ?</div>
+      <div class="segmented" id="ob-frequency">
+      <button data-v="rare">Seulement si je bloque</button><button data-v="normal" class="on">Normalement</button><button data-v="souvent">Souvent</button>
+      </div>
+      </div>
+      <div class="ob-block">
+      <div class="ob-title">Longueur des aides</div>
+      <div class="segmented" id="ob-detail">
+      <button data-v="0">Courte</button><button data-v="1" class="on">Moyenne</button><button data-v="2">Détaillée</button>
+      </div>
+      </div>
+      <div class="ob-block">
+      <div class="ob-title">Laquelle de ces deux aides préférez-vous ?</div>
+      <div id="ob-ab"></div>
+      </div>
         </div>
-      </div>
-      <div class="ob-block">
-        <div class="ob-title">Longueur des aides</div>
-        <div class="segmented" id="ob-detail">
-          <button data-v="0">Courte</button><button data-v="1" class="on">Moyenne</button><button data-v="2">Détaillée</button>
-        </div>
-      </div>
-      <div class="ob-block">
-        <div class="ob-title">Laquelle de ces deux aides préférez-vous ?</div>
-        <div id="ob-ab"></div>
-      </div>
-     </div>
-     </div>
+        <p class="hint small" id="llm-info"></p>
+      </details>
     </div>
   </section>
 
+  <!-- ============ Révision : quelques questions avant de lire ============ -->
+  <section id="review" class="screen" hidden>
+    <div class="flow-card">
+      <div class="review-head"><span id="review-count"></span>
+        <button type="button" class="link" id="review-leave">Aller à la lecture</button></div>
+      <div id="review-body"></div>
+    </div>
+  </section>
 
   <!-- ============ Barre supérieure ============ -->
   <header id="topbar" hidden>
-    <div class="brand"><span class="logo" aria-hidden="true"></span>ReadFlow</div>
+    <button class="brand brand-btn" id="leave" title="Revenir au cours"><span class="logo" aria-hidden="true"></span>ReadFlow</button>
     <div class="doc-title" id="doc-title"></div>
     <div class="progress" title="Progression de la lecture"><div id="progress-bar"></div></div>
     <span class="badge" id="mode-badge"></span>
     <button class="btn" id="help-here" title="Aide sur le passage que vous regardez (Espace)">
       <svg viewBox="0 0 24 24" class="ico"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6V14M12 17h.01"/></svg>
       Aide ici</button>
+    <button class="btn" id="mark-here" title="Garder ce passage pour la prochaine séance (R)">
+      <svg viewBox="0 0 24 24" class="ico"><path d="M6 4h12v16l-6-4-6 4z"/></svg>
+      À revoir</button>
     <button class="icon-btn" id="toggle-gaze" title="Afficher le regard (G)" aria-label="Afficher le regard">
       <svg viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
     </button>
@@ -139,6 +176,8 @@
             <li><kbd>Double-clic</kbd> sur un mot : définition</li>
             <li><kbd>Sélection</kbd> : définir, expliquer, demander à l'assistant</li>
             <li><kbd>Sélection</kbd> + <kbd>H</kbd> : explication</li>
+            <li class="only-course"><kbd>R</kbd> ou <b>À revoir</b> : garder ce passage pour la prochaine séance</li>
+            <li class="only-slides"><kbd>←</kbd> <kbd>→</kbd> : changer de diapo</li>
             <li><kbd>Échap</kbd> : fermer l'aide</li>
           </ul>
         </div>
@@ -270,6 +309,7 @@
     <button data-act="explication">Expliquer</button>
     <button data-act="exemple">Exemple</button>
     <button data-act="ask">Demander…</button>
+    <button data-act="mark">À revoir</button>
   </div>
 
   <!-- panneau caché de réglages (URL ?debug=1, touche D) -->
@@ -285,7 +325,56 @@
   </div>
 
   <div id="gaze-dot" hidden></div>
+  <!-- ============ Import d'un PDF : aperçu modifiable ============ -->
+  <dialog id="import-dialog" class="import-dialog" aria-labelledby="import-heading">
+    <div class="import-head">
+      <h2 id="import-heading">Ajouter un PDF</h2>
+      <p class="import-meta" id="import-meta"></p>
+    </div>
+    <div id="import-loading" class="import-loading" hidden>
+      <span class="spinner" aria-hidden="true"></span> Lecture du PDF…
+    </div>
+    <div id="import-error" class="import-error" hidden></div>
+    <div id="import-existing" hidden>
+      <p id="import-existing-text"></p>
+      <div class="flow-actions spread">
+        <button type="button" class="btn ghost" id="import-redo">Le convertir à nouveau</button>
+        <button type="button" class="btn primary" id="import-use"></button>
+      </div>
+    </div>
+    <form id="import-form" method="dialog" hidden>
+      <ul class="import-warnings" id="import-warnings"></ul>
+      <label class="field">Titre
+        <input id="import-title" maxlength="150" required>
+      </label>
+      <div id="import-as-slides" hidden>
+        <p id="import-slides-info"></p>
+        <button type="button" class="btn small" id="import-to-text">Lire plutôt en texte</button>
+      </div>
+      <div id="import-as-text">
+        <label class="field">Texte extrait (vous pouvez le corriger)
+          <textarea id="import-text" spellcheck="false"></textarea>
+        </label>
+        <p class="hint small">« ## » en début de ligne = titre de section · une ligne vide sépare deux paragraphes.
+          Supprimez ce qui ne doit pas être lu : auteurs, sommaire, références, légendes.</p>
+        <button type="button" class="btn small" id="import-to-slides">Lire plutôt en diapos</button>
+      </div>
+      <div class="flow-actions spread">
+        <span class="import-count" id="import-count"></span>
+        <span>
+          <button type="button" class="btn ghost" id="import-cancel">Annuler</button>
+          <button type="submit" class="btn primary" id="import-save">Ajouter au cours</button>
+        </span>
+      </div>
+    </form>
+    <div class="flow-actions" id="import-close-row" hidden>
+      <button type="button" class="btn" id="import-close">Fermer</button>
+    </div>
+  </dialog>
+
   <div id="toast" hidden></div>
+  <script src="/static/gaze.js"></script>
   <script src="/static/app.js"></script>
+  <script src="/static/home.js"></script>
 </body>
 </html>

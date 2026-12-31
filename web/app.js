@@ -1,12 +1,13 @@
-// ReadFlow - côté navigateur
-//  1. affiche le document (chaque mot = <span class="w" data-w="w12">)
+// ReadFlow - la séance de lecture (l'accueil, les cours et la révision sont dans home.js)
+//  1. affiche le document : un texte, ou une diapo à la fois (chaque mot = <span class="w" data-w="w12">)
 //  2. reçoit des points de regard (Tobii via le serveur, ou souris en simulation)
 //  3. (option) vérifie la calibration sur 5 points et corrige le décalage moyen
 //  4. lisse le signal, détecte les fixations (I-DT)
-//  5. attribue chaque fixation à une LIGNE (avec un score de confiance), puis à un mot
+//  5. attribue chaque fixation à une LIGNE (avec un score de confiance), puis à un mot (gaze.js)
 //  6. classe le mouvement (avance, régression, retour à la ligne...) et l'envoie au serveur
-//  7. affiche l'indice, l'offre et le contenu des aides ; historique ; profil ouvert
-//  8. fin de lecture : étiquetage des phrases difficiles, quiz, NASA-TLX, SUS
+//  7. affiche l'indice, l'offre et le contenu des aides ; marques « à revoir » ; profil ouvert
+//  8. fin : pour un cours, les points à revoir ; pour un texte de démonstration (évaluation),
+//     étiquetage des phrases difficiles, quiz, NASA-TLX, SUS
 
 // ---------------------------------------------------------------- réglages
 const FIX_DISPERSION_PX = 50;   // dispersion max d'une fixation (x + y)
@@ -16,11 +17,13 @@ const MAX_FIX_MS = 2500;        // au-delà, regard (ou souris) immobile : ce n'
 const SMOOTH_N = 4;             // moyenne glissante sur 4 échantillons (réduit le bruit)
 const OFFER_TIMEOUT_MS = 12000; // une offre non touchée est considérée "ignorée"
 const LINE_CONF_MIN = 0.7;      // en dessous : on ne sait pas quelle ligne est lue -> fixation ignorée
-const H_MARGIN_PX = 40;         // tolérance horizontale autour d'une ligne
+const GAZE_GAP_MS = 500;        // regard absent plus longtemps qu'un clignement : la lecture est interrompue
+const OFFER_SEEN_MS = 1000;     // une offre restée moins longtemps à l'écran n'a pas été vue
 const CALIB_POINTS = [[.1, .12], [.9, .12], [.5, .5], [.1, .88], [.9, .88]];
 const CALIB_SETTLE_MS = 800, CALIB_COLLECT_MS = 900;
 
 let ws, mode, gazeSource, doc, currentHelpId = null, reading = false;
+let slides = false, inCourse = false;     // affichage en diapos ? document d'un cours (et non de démonstration) ?
 // Paramètres cachés (tests / démo) : ?demo=1  ?debug=1  ?cooldown=8&warmup=5&pending=2&cost=0.3
 const URLP = new URLSearchParams(location.search);
 const DEBUG = URLP.get("debug") === "1";
@@ -38,58 +41,39 @@ function toast(msg, ms = 2500) {
   clearTimeout(toast.timer); toast.timer = setTimeout(() => t.hidden = true, ms);
 }
 
-// ---------------------------------------------------------------- écran de départ
-fetch("/api/documents").then(r => r.json()).then(docs => {
-  $("doc").innerHTML = docs.map(d =>
-    `<option value="${d.id}">${esc(d.title)} · ${d.words} mots${d.quiz ? "" : " · sans quiz"}</option>`).join("");
-});
-fetch("/api/config").then(r => r.json()).then(cfg => {
-  if (!cfg.tobii) $("gaze").querySelector('[value="tobii"]').textContent = "Tobii (non activé sur le serveur)";
-  $("llm-info").textContent = cfg.llm === "mock"
-    ? "Aides : mode hors ligne (réponses factices). Ajoutez une clé API dans .env."
-    : `Aides générées par ${cfg.llm} · ${cfg.model}`;
-});
-$("gaze").onchange = () => { $("calib-check").checked = $("gaze").value !== "mouse"; };
-const selectedMode = () => document.querySelector('input[name="mode"]:checked').value;
-
-// Préférences facultatives : elles s'ouvrent à côté du formulaire (même page), on peut
-// encore changer la condition, le document, etc. Elles ne sont envoyées que si le panneau est ouvert.
-let prefsOpen = false, prefsBuilt = false;
-$("personalize").onclick = () => {
-  prefsOpen = !prefsOpen;
-  if (prefsOpen && !prefsBuilt) { showOnboarding(); prefsBuilt = true; }
-  $("onboarding").hidden = !prefsOpen;
-  $("setup-card").classList.toggle("with-prefs", prefsOpen);
-  $("personalize").setAttribute("aria-expanded", prefsOpen);
-  $("personalize").textContent = prefsOpen ? "Ne pas indiquer de préférences (réglages par défaut)"
-                                           : "Indiquer mes préférences (facultatif, 1 min)";
-  $("start").textContent = prefsOpen ? "Commencer avec ces préférences" : "Commencer la lecture";
-};
-$("start").onclick = () => begin(prefsOpen ? collectPrefs() : null);
-
-async function begin(prefs) {
-  mode = selectedMode();
-  gazeSource = $("gaze").value;
-  $("start").disabled = true;
-  doc = await (await fetch(`/api/documents/${$("doc").value}`)).json();
-  renderDocument(doc);
-  $("setup").hidden = true;
-  $("onboarding").hidden = true;
+// ---------------------------------------------------------------- début de la séance
+// opts : {id, mode, gaze, level, calib, prefs, page, seen} (préparé par home.js)
+async function begin(opts) {
+  const r = await fetch(`/api/documents/${encodeURIComponent(opts.id)}`);
+  if (!r.ok) throw new Error("Ce document n'est plus disponible.");
+  doc = await r.json();
+  mode = opts.mode;
+  gazeSource = opts.gaze;
+  slides = doc.display === "diapos";
+  inCourse = doc.course !== "demo";
+  indexDocument(doc);
   $("app").hidden = false;
   $("topbar").hidden = false;
+  document.body.classList.toggle("slides", slides);
+  document.body.classList.toggle("in-course", inCourse);
+  document.title = `${doc.title} · ReadFlow`;
   $("doc-title").textContent = doc.title;
   $("mode-badge").textContent = mode;
   $("mode-badge").className = `badge ${mode}`;
+  $("mark-here").hidden = !inCourse;
+  $("sel-bar").querySelector('[data-act="mark"]').hidden = !inCourse;
   if (mode === "controle") {
-    document.querySelector('[data-tab="profile"]').hidden = true;
-    document.querySelector('[data-tab="history"]').hidden = true;
-    document.querySelector('[data-tab="assistant"]').hidden = true;
+    for (const t of ["profile", "history", "assistant"]) document.querySelector(`[data-tab="${t}"]`).hidden = true;
+    for (const a of ["definition", "explication", "exemple", "ask"])
+      $("sel-bar").querySelector(`[data-act="${a}"]`).hidden = true;
     $("help-here").hidden = true;
-    $("help-empty").innerHTML = "<p>Lecture sans aide. Lisez le texte à votre rythme, puis cliquez sur « Terminer la lecture ».</p>";
+    $("help-empty").innerHTML = "<p>Lecture sans aide. Lisez à votre rythme, puis cliquez sur « Terminer la lecture ».</p>";
   } else if (mode === "manuel") {
     $("help-empty").querySelector("p").textContent =
       "Aucune aide ne vous sera proposée automatiquement : demandez-la quand vous en avez besoin.";
   }
+  if (slides) renderSlide(Math.min(Math.max(1, opts.page || 1), doc.n_pages));
+  else { renderText(doc); resumeText(opts.seen); }
   buildLayout();
   document.fonts?.ready.then(buildLayout);
 
@@ -97,10 +81,11 @@ async function begin(prefs) {
   ws = new WebSocket(`${proto}://${location.host}/ws`);
   ws.onmessage = (e) => onServerMessage(JSON.parse(e.data));
   ws.onclose = () => { if (reading) toast("Connexion au serveur perdue.", 6000); };
-  await new Promise(r => ws.onopen = r);
-  send({ type: "start", user: $("user").value, doc: doc.id, mode, gaze: gazeSource, level: $("level").value,
+  await new Promise((ok, ko) => { ws.onopen = ok; ws.onerror = () => ko(new Error("Le serveur ne répond pas.")); });
+  send({ type: "start", user: opts.user, doc: doc.id, mode, gaze: gazeSource, level: opts.level,
          settings: SETTINGS, debug: DEBUG });
-  if (prefs) send({ type: "onboarding", prefs: { ...prefs, level: $("level").value } });
+  if (slides) send({ type: "page", page, dur_ms: null });
+  if (opts.prefs) send({ type: "onboarding", prefs: { ...opts.prefs, level: opts.level } });
   if (Object.keys(SETTINGS).length) toast(`Réglages de test actifs : ${JSON.stringify(SETTINGS)}`, 4000);
 
   if (gazeSource === "mouse") startMouseGaze(false);
@@ -108,23 +93,135 @@ async function begin(prefs) {
   else if (gazeSource === "relay") startRelayGaze();
   // "tobii" : les points arrivent du serveur (messages "gaze")
 
-  if ($("calib-check").checked) await runCalibration();
+  if (opts.calib) await runCalibration();
   reading = true;
 }
 
+// Retour au cours : on recharge la page, la séance suivante repart de zéro.
+function backToCourse() {
+  location.hash = `cours=${encodeURIComponent(doc.course)}`;
+  location.reload();
+}
+$("leave").onclick = () => {
+  if (reading && !inCourse && !confirm("Quitter sans répondre aux questions de fin ? Cette lecture sera incomplète.")) return;
+  backToCourse();
+};
+
 function send(msg) { if (ws?.readyState === 1) ws.send(JSON.stringify(msg)); }
 
-function renderDocument(d) {
+// Textes du document : une aide peut porter sur une diapo qui n'est plus affichée.
+const sents = new Map(), paras = new Map(), words = new Map();
+function indexDocument(d) {
+  for (const b of d.blocks) {
+    if (!b.sentences) continue;
+    const page = b.page ?? null, texts = [];
+    for (const s of b.sentences) {
+      const text = s.words.map(w => w.text).join(" ");
+      texts.push(text);
+      sents.set(s.id, { text, page, para: b.id });
+      for (const w of s.words) words.set(w.id, { text: w.text, sent: s.id });
+    }
+    paras.set(b.id, { text: texts.join(slides ? "\n" : " "), page });
+  }
+}
+
+const marked = new Set();     // phrases et diapos marquées « à revoir »
+const sentClass = (id) => `sent${marked.has(id) ? " marked" : ""}`;
+
+function renderText(d) {
   const parts = [`<h1>${esc(d.title)}</h1>`];
   for (const b of d.blocks) {
     if (b.type === "heading") { parts.push(`<h${Math.min(4, b.level)}>${esc(b.text)}</h${Math.min(4, b.level)}>`); continue; }
-    const sents = b.sentences.map(s =>
-      `<span class="sent" data-s="${s.id}" data-p="${b.id}">` +
+    const html = b.sentences.map(s =>
+      `<span class="${sentClass(s.id)}" data-s="${s.id}" data-p="${b.id}">` +
       s.words.map(w => `<span class="w" data-w="${w.id}">${esc(w.text)}</span>`).join(" ") +
       `</span>`).join(" ");
-    parts.push(`<p data-p="${b.id}">${sents}</p>`);
+    parts.push(`<p data-p="${b.id}">${html}</p>`);
   }
   $("reader").innerHTML = parts.join("\n");
+}
+
+// Reprise d'un texte là où la lecture s'était arrêtée (sauf s'il était presque fini).
+function resumeText(seen) {
+  if (!seen || seen < 60 || seen > 0.95 * doc.n_words) return;
+  const el = document.querySelector(`[data-w="w${seen - 1}"]`);
+  if (!el) return;
+  el.scrollIntoView({ block: "center" });
+  toast("Reprise là où vous vous étiez arrêté(e).");
+}
+
+// ---------------------------------------------------------------- diapos
+// La vraie page du PDF en image ; par-dessus, chaque bloc (.sent) et chaque mot (.w) à sa place,
+// transparents : on peut les regarder, les sélectionner, double-cliquer dessus.
+let page = 0, pageSince = 0;
+
+function renderSlide(n) {
+  page = n; pageSince = performance.now();
+  const b = doc.blocks[n - 1];
+  const html = b.sentences.map(s => {
+    const x0 = Math.min(...s.words.map(w => w.box[0])), y0 = Math.min(...s.words.map(w => w.box[1]));
+    const W = Math.max(...s.words.map(w => w.box[0] + w.box[2])) - x0;
+    const H = Math.max(...s.words.map(w => w.box[1] + w.box[3])) - y0;
+    const inner = s.words.map(w => {
+      const [x, y, dx, dy] = w.box;
+      return `<span class="w" data-w="${w.id}" data-l="${w.line}" style="left:${(100 * (x - x0) / W).toFixed(2)}%;` +
+        `top:${(100 * (y - y0) / H).toFixed(2)}%;width:${(100 * dx / W).toFixed(2)}%;` +
+        `height:${(100 * dy / H).toFixed(2)}%;font-size:${(dy * .8).toFixed(2)}cqh">${esc(w.text)} </span>`;
+    }).join("");
+    return `<span class="${sentClass(s.id)}" data-s="${s.id}" data-p="${b.id}" style="left:${x0}%;top:${y0}%;` +
+      `width:${W.toFixed(2)}%;height:${H.toFixed(2)}%">${inner}</span>`;
+  }).join("");
+  $("reader").innerHTML = `
+    <div class="stage" id="stage" style="--ratio:${b.ratio}">
+      <div class="slide ${marked.has(b.id) ? "marked" : ""}" data-p="${b.id}">
+        <img src="/api/slides/${encodeURIComponent(doc.id)}/${n}" alt="${esc(`Diapo ${n}${b.title ? " : " + b.title : ""}`)}" draggable="false">
+        ${html}
+      </div>
+    </div>
+    <nav class="slide-nav" aria-label="Diapos">
+      <button class="icon-btn" id="slide-prev" title="Diapo précédente (←)" aria-label="Diapo précédente" ${n === 1 ? "disabled" : ""}>
+        <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+      <label><input id="slide-n" type="number" min="1" max="${doc.n_pages}" value="${n}" aria-label="Numéro de diapo"> / ${doc.n_pages}</label>
+      <button class="icon-btn" id="slide-next" title="Diapo suivante (→)" aria-label="Diapo suivante" ${n === doc.n_pages ? "disabled" : ""}>
+        <svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+      ${b.sentences.length ? "" : `<span class="muted small">Pas de texte sur cette diapo : ReadFlow ne peut pas y proposer d'aide.</span>`}
+    </nav>`;
+  $("slide-prev").onclick = () => goPage(page - 1);
+  $("slide-next").onclick = () => goPage(page + 1);
+  $("slide-n").onchange = (e) => goPage(Math.round(+e.target.value));
+  $("progress-bar").style.width = `${100 * n / doc.n_pages}%`;
+  if (n < doc.n_pages) new Image().src = `/api/slides/${encodeURIComponent(doc.id)}/${n + 1}`;
+}
+
+function goPage(n) {
+  if (!slides || !reading) return;
+  if (!(n >= 1 && n <= doc.n_pages) || n === page) { $("slide-n").value = page; return; }
+  flushFixation();
+  document.querySelectorAll(".offer").forEach(o => o._close?.("ignore"));
+  hideSelBar();
+  const spent = Math.round(performance.now() - pageSince);
+  renderSlide(n);
+  win = []; recent = []; lastFix = null; contNext = false; runMs = 0;
+  currentSent = null;
+  $("chat-focus-text").textContent = "—";
+  send({ type: "page", page: n, dur_ms: spent });
+  buildLayout();
+  highlightTarget();
+  window.scrollTo(0, 0);
+}
+
+// ---------------------------------------------------------------- points à revoir
+function markHere(sid) {
+  if (reading && inCourse) send({ type: "mark", ...(sid ? { sent_id: sid } : {}) });
+}
+$("mark-here").onclick = () => markHere();
+function onMarked(m) {
+  const id = m.sent_id ?? m.para_id;
+  if (m.on) marked.add(id); else marked.delete(id);
+  const el = m.sent_id ? document.querySelector(`[data-s="${id}"]`) : document.querySelector(`.slide[data-p="${id}"]`);
+  el?.classList.toggle("marked", m.on);
+  toast(!m.on ? "Retiré des points à revoir." : m.sent_id ? "Passage gardé pour la prochaine séance."
+                                                          : "Diapo gardée pour la prochaine séance.");
 }
 
 // ---------------------------------------------------------------- onglets du panneau
@@ -147,7 +244,7 @@ function startMouseGaze(noisy) {
   const off = noisy ? { x: (Math.random() - .5) * 16, y: 10 + Math.random() * 8 } : { x: 0, y: 0 };
   const sd = noisy ? 8 : 0.5;
   setInterval(() => {
-    if (!inside) return;
+    if (!inside || document.hidden) return;
     onGazeSample(mx + off.x + gauss() * sd, my + off.y + gauss() * sd, performance.now());
   }, 16);
 }
@@ -219,104 +316,50 @@ function summarizeCalibration(pts) {
   const oy = pts.reduce((a, p) => a + p.dy, 0) / pts.length;
   const err = pts.reduce((a, p) => a + Math.hypot(p.dx, p.dy), 0) / pts.length;
   const resid = pts.reduce((a, p) => a + Math.hypot(p.dx - ox, p.dy - oy), 0) / pts.length;
-  const ratio = resid / linePitch;   // erreur exprimée en interlignes
+  const ratio = resid / layout.pitch;   // erreur exprimée en interlignes
   const verdict = ratio <= 0.5 ? "bonne" : ratio <= 1 ? "moyenne (risque de confusion entre lignes)"
                                          : "mauvaise : recalibrez avec Tobii Eye Tracker Manager";
   return { valid: true, n_points: pts.length, error_px: Math.round(err), residual_px: Math.round(resid),
-           offset: { x: Math.round(ox), y: Math.round(oy) }, line_pitch_px: Math.round(linePitch),
+           offset: { x: Math.round(ox), y: Math.round(oy) }, line_pitch_px: Math.round(layout.pitch),
            text: `Erreur moyenne : <b>${Math.round(err)} px</b> ; après correction du décalage
                   (${Math.round(ox)}, ${Math.round(oy)}) : <b>${Math.round(resid)} px</b>,
                   soit ${ratio.toFixed(2)} interligne. Calibration <b>${verdict}</b>.` };
 }
 
-// ---------------------------------------------------------------- modèle des lignes du texte
-// Chaque ligne affichée = liste de mots avec leurs boîtes (coordonnées de la page).
-let lines = [], linePitch = 43;
-const wordPos = new Map();   // id du mot -> { line, pos, n }
+// ---------------------------------------------------------------- modèle des lignes (voir gaze.js)
+let layout = { lines: [], pos: new Map(), pitch: 43 };
+let lastFix = null;   // dernière fixation attribuée { line, pos, n, idx, block, move }
 
 function buildLayout() {
-  lines = []; wordPos.clear();
+  const boxes = [];
   for (const el of document.querySelectorAll("#reader .w")) {
     const r = el.getBoundingClientRect();
     if (!r.height) continue;
-    const b = { el, id: el.dataset.w, idx: +el.dataset.w.slice(1),
-                left: r.left + scrollX, right: r.right + scrollX, cy: (r.top + r.bottom) / 2 + scrollY };
-    let line = lines[lines.length - 1];
-    if (!line || Math.abs(b.cy - line.cy) > r.height / 2) {
-      line = { words: [], cy: b.cy, left: b.left, right: b.right };
-      lines.push(line);
-    }
-    line.words.push(b);
-    line.left = Math.min(line.left, b.left);
-    line.right = Math.max(line.right, b.right);
+    boxes.push({ id: el.dataset.w, idx: +el.dataset.w.slice(1), block: el.parentElement.dataset.s, line: `${el.parentElement.dataset.s}/${el.dataset.l}`,
+                 left: r.left + scrollX, right: r.right + scrollX, top: r.top + scrollY, bottom: r.bottom + scrollY });
   }
-  lines.forEach((l, i) => l.words.forEach((w, j) => wordPos.set(w.id, { line: i, pos: j, n: l.words.length })));
-  const gaps = lines.slice(1).map((l, i) => l.cy - lines[i].cy).filter(g => g > 0).sort((a, b) => a - b);
-  if (gaps.length) linePitch = gaps[Math.floor(gaps.length / 2)];
+  layout = Gaze.buildLines(boxes, slides);
 }
 let resizeTimer;
 window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(buildLayout, 200); });
-
-// Attribution de ligne : P(ligne | y) ∝ vraisemblance(y | ligne) × a priori(ligne).
-// L'a priori vient de la lecture : on reste en général sur la même ligne, ou on passe
-// à la suivante (surtout si on était en fin de ligne).
-let lastFix = null;   // dernière fixation attribuée { line, pos, n, idx, move }
-
-function linePrior(i) {
-  if (!lastFix) return 1;
-  const L = lastFix.line, nearEnd = lastFix.pos >= lastFix.n - 3;
-  if (i === L) return nearEnd ? 0.35 : 0.6;
-  if (i === L + 1) return nearEnd ? 0.5 : 0.2;
-  if (i === L - 1) return 0.1;
-  return 0.03;
-}
-
-function assignFixation(vx, vy) {
-  const x = vx + scrollX, y = vy + scrollY;
-  if (!lines.length) return null;
-  const sigma = 0.45 * linePitch;
-  const post = lines.map((l, i) => Math.exp(-((y - l.cy) ** 2) / (2 * sigma * sigma)) * linePrior(i));
-  const Z = post.reduce((a, b) => a + b, 0);
-  let best = 0;
-  post.forEach((p, i) => { if (p > post[best]) best = i; });
-  const line = lines[best];
-  if (Z === 0 || Math.abs(y - line.cy) > linePitch) return null;   // loin de toute ligne (marge, titre)
-  const conf = post[best] / Z;
-  let word = null, dmin = Infinity;
-  for (const w of line.words) {
-    const d = x < w.left ? w.left - x : x > w.right ? x - w.right : 0;
-    if (d < dmin) { dmin = d; word = w; }
-  }
-  if (dmin > H_MARGIN_PX) return null;
-  return { word, line: best, conf };
-}
-
-// Type de mouvement depuis la fixation précédente.
-//  - "sweep"      : retour à la ligne (fin de ligne -> début de la suivante) : PAS une régression
-//  - "corrective" : petit recul juste après un retour à la ligne (on a visé trop à droite)
-//  - "regression" : vrai retour en arrière ; "forward" / "refix" : avance / même mot
-function classifyMove(line, pos, idx) {
-  if (!lastFix) return "first";
-  if (line === lastFix.line + 1 && lastFix.pos >= lastFix.n - 3 && pos <= 3) return "sweep";
-  if (line > lastFix.line) return "forward";
-  if (line < lastFix.line) return "regression";
-  const back = lastFix.idx - idx;
-  if (back === 0) return "refix";
-  if (back < 0) return "forward";
-  if (lastFix.move === "sweep" && back <= 3) return "corrective";
-  return "regression";
-}
 
 // ---------------------------------------------------------------- lissage + fixations (I-DT)
 let win = [];      // échantillons de la fixation en cours
 let recent = [];   // derniers échantillons bruts (lissage)
 let contNext = false, runMs = 0;   // fixation envoyée par morceaux : suite ? durée cumulée
 let maxIdx = -1;
+let lastSampleAt = 0, fixSentAt = 0;
 
 function onGazeSample(x, y, t) {
   x -= gazeOffset.x; y -= gazeOffset.y;
   if (calibSamples) { calibSamples.push({ x, y }); return; }
   if (!reading) return;
+  const now = performance.now(), gap = lastSampleAt ? now - lastSampleAt : 0;
+  lastSampleAt = now;
+  if (gap > GAZE_GAP_MS) {       // regard perdu, ou appareil qui n'envoyait plus rien
+    onGazeLost(); lastFix = null;
+    send({ type: "gaze_gap", dur_ms: Math.round(gap) });
+  }
   recent.push({ x, y });
   if (recent.length > SMOOTH_N) recent.shift();
   x = recent.reduce((a, s) => a + s.x, 0) / recent.length;
@@ -336,7 +379,11 @@ function onGazeSample(x, y, t) {
   }
 }
 
-function onGazeLost() { flushFixation(); win = []; recent = []; lastFix = null; contNext = false; runMs = 0; }
+// Regard perdu. Un clignement (quelques dixièmes de seconde) ne casse pas le suivi de la ligne lue.
+function onGazeLost() {
+  flushFixation();
+  win = []; recent = []; contNext = false; runMs = 0;
+}
 
 function flushFixation() {
   if (win.length < 2) return;
@@ -346,28 +393,30 @@ function flushFixation() {
   if (contNext && runMs > MAX_FIX_MS) return;   // pointeur posé et oublié : on ignore
   const cx = win.reduce((a, s) => a + s.x, 0) / win.length;
   const cy = win.reduce((a, s) => a + s.y, 0) / win.length;
-  const a = assignFixation(cx, cy);
+  const a = Gaze.pickWord(layout, cx + scrollX, cy + scrollY, lastFix, slides);
   document.querySelector(".w.current")?.classList.remove("current");
   document.querySelector(".w.uncertain")?.classList.remove("uncertain");
   const base = { type: "fixation", dur: Math.round(dur), x: Math.round(cx), y: Math.round(cy), cont: contNext };
   if (!a) return send({ ...base, word_id: null });
+  const el = document.querySelector(`[data-w="${a.word.id}"]`);
   if (a.conf < LINE_CONF_MIN) {
-    a.word.el.classList.add("uncertain");
+    el.classList.add("uncertain");
     return send({ ...base, word_id: null, line: a.line, conf: +a.conf.toFixed(2) });
   }
-  const pos = wordPos.get(a.word.id);
-  const move = classifyMove(a.line, pos.pos, a.word.idx);
-  lastFix = { ...pos, idx: a.word.idx, move };
-  a.word.el.classList.add("current");
-  const sentEl = a.word.el.closest(".sent");
-  if (sentEl && sentEl.dataset.s !== currentSent) {
-    currentSent = sentEl.dataset.s;
-    $("chat-focus-text").textContent = sentEl.textContent;
+  const cur = layout.pos.get(a.word.id);
+  const move = Gaze.classifyMove(lastFix, cur, slides);
+  lastFix = { ...cur, move };
+  el.classList.add("current");
+  const sid = words.get(a.word.id).sent;
+  if (sid !== currentSent) {
+    currentSent = sid;
+    $("chat-focus-text").textContent = sents.get(sid).text;
   }
-  if (a.word.idx > maxIdx) {
+  if (!slides && a.word.idx > maxIdx) {
     maxIdx = a.word.idx;
     $("progress-bar").style.width = `${Math.min(100, 100 * (maxIdx + 1) / doc.n_words)}%`;
   }
+  fixSentAt = performance.now();
   send({ ...base, word_id: a.word.id, line: a.line, conf: +a.conf.toFixed(2), move });
 }
 
@@ -393,8 +442,11 @@ function onServerMessage(m) {
     case "help_offer": clearHint(m.target.sent_id); return showOffer(m);
     case "help_loading": return showHelp(m, null);
     case "help_content": return showHelp(m, m.content);
+    case "help_error": return showHelpError(m);
+    case "marked": return onMarked(m);
+    case "points_saved": return backToCourse();
     case "profile": return renderProfile(m);
-    case "summary": return showSummary(m);
+    case "summary": return m.points ? showEndOfCourse(m) : showSummary(m);
     case "answer": return showAnswer(m);
     case "notice": return toast(m.text, 3500);
     case "settings": return fillDebug(m.settings);
@@ -402,19 +454,25 @@ function onServerMessage(m) {
 }
 
 // ---------------------------------------------------------------- étape 1 : indice discret
-function marginTop(el) {
-  return el.getBoundingClientRect().top - $("reader").getBoundingClientRect().top;
+// La marge des indices et des offres : celle du texte, ou le côté de la diapo.
+const margin = () => $("stage") ?? $("reader");
+function placeInMargin(item, sent, height) {
+  const box = margin();
+  const top = sent.getBoundingClientRect().top - box.getBoundingClientRect().top;
+  item.style.top = Math.max(0, slides ? Math.min(top, box.clientHeight - height) : top) + "px";
+  box.appendChild(item);
 }
 function showHint(sid) {
-  const sent = document.querySelector(`[data-s="${sid}"]`);
+  const sent = document.querySelector(`.sent[data-s="${sid}"]`);
   if (!sent || !reading) return;
   sent.classList.add("hinted");
   const d = document.createElement("button");
   d.className = "hint-dot"; d.dataset.hint = sid;
   d.title = "Ce passage semble difficile : cliquer pour obtenir une aide";
-  d.style.top = marginTop(sent) + "px";
   d.onclick = () => { send({ type: "hint_click", sent_id: sid }); clearHint(sid); };
-  $("reader").appendChild(d);
+  placeInMargin(d, sent, 14);
+  const from = fixSentAt;
+  requestAnimationFrame(() => send({ type: "hint_shown", sent_id: sid, latency_ms: Math.round(performance.now() - from) }));
 }
 function clearHint(sid) {
   document.querySelector(`[data-s="${sid}"]`)?.classList.remove("hinted");
@@ -425,25 +483,35 @@ function clearHint(sid) {
 const BULB = `<svg viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.4 1 1.1 1 1.8V16h5v-.3c0-.7.4-1.4 1-1.8A6 6 0 0 0 12 3z"/></svg>`;
 
 function showOffer(m) {
-  const sent = document.querySelector(`[data-s="${m.target.sent_id}"]`);
-  if (!sent || !reading) return send({ type: "help_response", help_id: m.help_id, action: "ignore" });
+  const sent = document.querySelector(`.sent[data-s="${m.target.sent_id}"]`);
+  if (!sent || !reading) return send({ type: "help_response", help_id: m.help_id, action: "ignore", seen: false });
   sent.classList.add("offered");
-  const what = m.term ? `« ${m.term} »` : m.target.level === "paragraph" ? "ce paragraphe" : "cette phrase";
+  const what = m.term ? `« ${m.term} »` : m.target.level === "paragraph" ? (slides ? "cette diapo" : "ce paragraphe")
+                                                                          : slides ? "ce passage" : "cette phrase";
   const el = document.createElement("div");
   el.className = "offer";
-  el.style.top = marginTop(sent) + "px";
   el.innerHTML = `<div class="o-head">${BULB}<span>${esc(m.label)} ?</span></div>
     <div class="o-sub" title="${esc(what)}">pour ${esc(what)}</div>
     <div class="o-actions"><button class="yes" data-a="accept">Voir</button>
     <button data-a="reject">Non</button></div>
     <div class="o-timer" style="animation-duration:${OFFER_TIMEOUT_MS}ms"></div>`;
-  $("reader").appendChild(el);
+  placeInMargin(el, sent, 112);
+
+  // Une offre restée hors de l'écran ne dit rien sur les goûts du lecteur : on mesure si elle a été visible.
+  let shownMs = 0, shownSince = null;
+  const count = (on) => {
+    if (shownSince !== null) shownMs += performance.now() - shownSince;
+    shownSince = on && !document.hidden ? performance.now() : null;
+  };
+  const watch = new IntersectionObserver(es => count(es[es.length - 1].isIntersecting), { threshold: .5 });
+  watch.observe(el);
 
   const close = (action) => {
     if (el.dataset.done) return;
     el.dataset.done = "1";
     clearTimeout(timer);
-    send({ type: "help_response", help_id: m.help_id, action });
+    watch.disconnect(); count(false);
+    send({ type: "help_response", help_id: m.help_id, action, seen: action !== "ignore" || shownMs >= OFFER_SEEN_MS });
     sent.classList.remove("offered");
     el.classList.add("leaving");
     setTimeout(() => el.remove(), 400);
@@ -454,9 +522,19 @@ function showOffer(m) {
 }
 
 // ---------------------------------------------------------------- étape 3 : contenu de l'aide
-function targetElement(t) {
-  return t.level === "paragraph" ? document.querySelector(`p[data-p="${t.para_id}"]`)
-                                 : document.querySelector(`[data-s="${t.sent_id}"]`);
+let shownTarget = null;     // cible de l'aide affichée (sa diapo peut ne plus être à l'écran)
+
+const targetText = (t) => t.level === "paragraph" ? paras.get(t.para_id).text : sents.get(t.sent_id).text;
+const targetPage = (t) => sents.get(t.sent_id)?.page ?? paras.get(t.para_id)?.page ?? null;
+function targetSents(t) {
+  return t.level === "paragraph" ? [...document.querySelectorAll(`.sent[data-p="${t.para_id}"]`)]
+                                 : [...document.querySelectorAll(`.sent[data-s="${t.sent_id}"]`)];
+}
+function highlightTarget() {
+  document.querySelectorAll(".focus, .helped").forEach(e => e.classList.remove("focus", "helped"));
+  if (!shownTarget) return;
+  targetSents(shownTarget).forEach(s => s.classList.add("helped"));
+  if (shownTarget.word_id) document.querySelector(`[data-w="${shownTarget.word_id}"]`)?.classList.add("focus");
 }
 
 function showHelp(m, content) {
@@ -465,30 +543,36 @@ function showHelp(m, content) {
   $("help-empty").hidden = true;
   $("help-card").hidden = false;
   $("help-kind").textContent = m.label;
-  const t = m.target, targetEl = targetElement(t);
-  const wordEl = t.word_id && document.querySelector(`[data-w="${t.word_id}"]`);
-  $("help-target").textContent = wordEl ? `« ${wordEl.textContent.replace(/[.,;:!?]+$/, "")} » — ${targetEl.textContent.slice(0, 160)}…`
-                                        : targetEl.textContent.slice(0, 260);
-  document.querySelectorAll(".focus, .helped").forEach(e => e.classList.remove("focus", "helped"));
-  wordEl?.classList.add("focus");
-  (targetEl.classList.contains("sent") ? [targetEl] : targetEl.querySelectorAll(".sent"))
-    .forEach(s => s.classList.add("helped"));
+  const t = m.target, text = targetText(t);
+  const word = t.word_id && words.get(t.word_id)?.text.replace(/^[«("'’]+|[.,;:!?)»"]+$/g, "");
+  $("help-target").textContent = word ? `« ${word} » — ${text.slice(0, 160)}${text.length > 160 ? "…" : ""}` : text.slice(0, 260);
+  shownTarget = t;
+  highlightTarget();
 
   const box = $("help-content");
+  box.classList.remove("error");
+  $("help-feedback").hidden = content === null;
   if (content === null) { box.textContent = "…"; box.classList.add("loading"); }
   else {
     box.classList.remove("loading");
     box.textContent = content;
-    if (m.kind === "mots_cles") highlightKeywords(targetEl, content.split("\n")[0]);
+    if (m.kind === "mots_cles") highlightKeywords(targetSents(t), content.split("\n")[0]);
     addHistory(m, content);
   }
   $("help-feedback").querySelectorAll("button").forEach(b => b.classList.remove("done"));
 }
 
-function highlightKeywords(scope, line) {
-  const norm = s => s.toLowerCase().replace(/[.,;:!?()«»"'’]/g, "");
+function showHelpError(m) {
+  if (currentHelpId !== m.help_id) return;       // une autre aide a été demandée entre-temps
+  const box = $("help-content");
+  box.classList.remove("loading"); box.classList.add("error");
+  box.textContent = m.text;
+}
+
+function highlightKeywords(scopes, line) {
+  const norm = s => s.toLowerCase().replace(/[.,;:!?()«»"'’]/g, "").trim();
   const keys = line.split(",").map(k => norm(k.trim())).filter(Boolean);
-  const words = [...scope.querySelectorAll(".w")];
+  const words = scopes.flatMap(s => [...s.querySelectorAll(".w")]);
   for (const key of keys) {
     const parts = key.split(/\s+/);
     for (let i = 0; i + parts.length <= words.length; i++) {
@@ -502,7 +586,7 @@ function closeHelp() {
   $("help-card").hidden = true;
   $("help-empty").hidden = false;
   document.querySelectorAll(".helped, .focus, .key").forEach(e => e.classList.remove("helped", "focus", "key"));
-  currentHelpId = null;
+  currentHelpId = null; shownTarget = null;
 }
 $("help-close").onclick = closeHelp;
 
@@ -512,12 +596,16 @@ function addHistory(m, content) {
   helps.set(m.help_id, { ...m, content });
   $("history-empty").hidden = true;
   $("history-count").textContent = helps.size;
-  const t = m.target, el = targetElement(t);
+  const t = m.target, where = targetPage(t);
   const li = document.createElement("li");
   const time = new Date().toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
-  li.innerHTML = `<div class="h-top"><span class="chip">${esc(m.label)}</span><span class="muted small">${time}</span></div>
-    <div class="h-text">${esc(m.term ? "« " + m.term + " »" : el.textContent.slice(0, 140))}</div>`;
-  li.onclick = () => { showHelp(helps.get(m.help_id), content); el.scrollIntoView({ behavior: "smooth", block: "center" }); };
+  li.innerHTML = `<div class="h-top"><span class="chip">${esc(m.label)}</span><span class="muted small">${where ? `diapo ${where} · ` : ""}${time}</span></div>
+    <div class="h-text">${esc(m.term ? "« " + m.term + " »" : targetText(t).slice(0, 140))}</div>`;
+  li.onclick = () => {
+    if (where) goPage(where);
+    showHelp(helps.get(m.help_id), content);
+    if (!slides) targetSents(t)[0]?.scrollIntoView({ behavior: "smooth", block: "center" });
+  };
   $("history").prepend(li);
 }
 
@@ -576,7 +664,7 @@ $("p-level").onclick = (e) => { const b = e.target.closest("button"); if (b) edi
 $("p-kinds").onchange = () => editProfile({
   disabled: [...document.querySelectorAll("#p-kinds input")].filter(i => !i.checked).map(i => i.dataset.k) });
 $("p-terms").onclick = (e) => { const b = e.target.closest("button"); if (b) editProfile({ forget_term: b.dataset.t }); };
-$("p-reset").onclick = () => { if (confirm("Effacer tout ce que ReadFlow a appris sur vous ?")) editProfile({ reset: true }); };
+$("p-reset").onclick = () => { if (confirm("Effacer ce que ReadFlow a appris sur vous (préférences, termes acquis, vitesse) ? Vos points à revoir sont gardés.")) editProfile({ reset: true }); };
 
 // ---------------------------------------------------------------- aides à la demande
 document.addEventListener("dblclick", e => {
@@ -587,21 +675,30 @@ document.addEventListener("dblclick", e => {
 });
 
 document.addEventListener("keydown", e => {
-  if (!ws || e.target.matches?.("input, select, textarea")) return;
+  if (!ws || e.ctrlKey || e.metaKey || e.altKey || e.target.matches?.("input, select, textarea")) return;
+  if (slides && reading) {
+    const step = { ArrowRight: 1, PageDown: 1, ArrowLeft: -1, PageUp: -1 }[e.key];
+    if (step) { e.preventDefault(); return goPage(page + step); }
+  }
+  if (e.key.toLowerCase() === "r" && reading) return markHere(selectedSent());
   if (e.key === "Escape") { hideSelBar(); return closeHelp(); }
   if (e.key === " " && reading && mode !== "controle") { e.preventDefault(); return helpHere(); }
   if (DEBUG && e.key.toLowerCase() === "d") { $("debug-panel").hidden = !$("debug-panel").hidden; return; }
   if (DEBUG && e.key.toLowerCase() === "w") return send({ type: "force_difficulty" });
   if (e.key.toLowerCase() === "g") return toggleGaze();
   if (e.key.toLowerCase() === "h" && reading && mode !== "controle") {
-    const sel = window.getSelection();
-    if (!sel.rangeCount || sel.isCollapsed) return;
-    const node = sel.anchorNode.nodeType === 3 ? sel.anchorNode.parentElement : sel.anchorNode;
-    const sent = node.closest?.(".sent");
-    if (sent) send({ type: "manual_help", sent_id: sent.dataset.s, kind: "explication" });
-    sel.removeAllRanges();
+    const sid = selectedSent();
+    if (sid) send({ type: "manual_help", sent_id: sid, kind: "explication" });
+    window.getSelection().removeAllRanges();
   }
 });
+
+function selectedSent() {
+  const sel = window.getSelection();
+  if (!sel.rangeCount || sel.isCollapsed) return null;
+  const node = sel.anchorNode.nodeType === 3 ? sel.anchorNode.parentElement : sel.anchorNode;
+  return node.closest?.(".sent")?.dataset.s ?? null;
+}
 
 // ================================================================ fin de lecture
 const TLX = [
@@ -634,8 +731,14 @@ $("finish").onclick = () => {
   document.querySelectorAll(".offer").forEach(o => o._close?.("ignore"));
   document.querySelectorAll(".hint-dot").forEach(d => d.remove());
   document.querySelectorAll(".hinted").forEach(s => s.classList.remove("hinted"));
-  closeHelp();
+  closeHelp(); hideSelBar(); $("toast").hidden = true;
   $("finish").disabled = true;
+  if (inCourse) {
+    $("app").hidden = true; $("topbar").hidden = true;
+    $("finish-flow").hidden = false; $("flow-next").hidden = true;
+    $("flow-body").innerHTML = "<h2>Fin de la séance…</h2>";
+    return send({ type: "finish", ...answers });
+  }
   // étiquetage a posteriori : vérité terrain pour mesurer la détection
   document.body.classList.add("labelling");
   $("label-banner").hidden = false;
@@ -711,10 +814,35 @@ function collectStep() {
     answers.sus = SUS.map((_, i) => { const r = document.querySelector(`input[name="sus${i}"]:checked`); return r ? +r.value : null; });
 }
 
+// Fin d'une séance de cours : pas de questionnaire, seulement les points à garder pour la suivante.
+const SOURCES = { marque: "marqué", demande: "aide demandée", aide: "aide proposée" };
+function showEndOfCourse(m) {
+  const mins = Math.max(1, Math.round(m.duration_s / 60)), n = m.accepted + m.manual;
+  const facts = [`${mins} min`, `${n} aide${n > 1 ? "s" : ""} reçue${n > 1 ? "s" : ""}`].join(" · ");
+  $("steps").innerHTML = "";
+  $("flow-body").innerHTML = m.points.length
+    ? `<h2>À revoir la prochaine fois ?</h2>
+       <p class="lead">Votre prochaine séance commencera par une à trois questions sur ces points. Décochez ce qui est déjà clair.</p>
+       <div class="keep">${m.points.map(p => `<label><input type="checkbox" value="${esc(p.key)}" ${p.checked ? "checked" : ""}>
+         <span><b>${esc(p.label)}</b><small>${esc([p.page ? `diapo ${p.page}` : p.title, SOURCES[p.source]].filter(Boolean).join(" · "))}</small></span></label>`).join("")}</div>
+       <p class="muted small">Séance : ${facts}.</p>`
+    : `<h2>Séance terminée</h2>
+       <p class="lead">Vous n'avez rien marqué et demandé aucune aide : rien à revoir la prochaine fois.</p>
+       <p class="muted small">Séance : ${facts}.</p>`;
+  const next = $("flow-next");
+  next.hidden = false;
+  next.textContent = "Terminer";
+  next.onclick = () => {
+    next.disabled = true;
+    send({ type: "save_points", keep: [...document.querySelectorAll(".keep input:checked")].map(i => i.value) });
+    setTimeout(backToCourse, 3000);          // si la réponse du serveur ne vient pas
+  };
+}
+
+const stat = (v, l) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`;
 function showSummary(m) {
   $("steps").innerHTML = "";
   const mins = Math.floor(m.duration_s / 60), secs = m.duration_s % 60;
-  const stat = (v, l) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`;
   let html = `<h2>Merci !</h2><p class="lead">Lecture terminée. Les données sont enregistrées dans <code>logs/</code>.</p>
     <div class="summary-grid">
       ${stat(m.quiz_score === null ? "–" : `${m.quiz_correct}/${m.quiz_total}`, "Quiz")}
@@ -730,8 +858,9 @@ function showSummary(m) {
         return `<label class="${cls}"><input type="radio" disabled ${answers.quiz[i] === j ? "checked" : ""}><span>${esc(c)}${j === m.corrections[i] ? " ✓" : ""}</span></label>`;
       }).join("") + `</div>`).join("");
   }
-  html += `<p><button class="btn" onclick="location.reload()">Nouvelle lecture</button></p>`;
+  html += `<p><button class="btn" id="flow-back">Retour aux textes</button></p>`;
   $("flow-body").innerHTML = html;
+  $("flow-back").onclick = backToCourse;
   ws?.close();
 }
 
@@ -747,10 +876,10 @@ $("help-here").onclick = helpHere;
 let selInfo = null;
 function hideSelBar() { $("sel-bar").hidden = true; selInfo = null; }
 document.addEventListener("mouseup", (e) => {
-  if (!reading || mode === "controle" || e.target.closest?.("#sel-bar")) return;
+  if (!reading || (mode === "controle" && !inCourse) || e.target.closest?.("#sel-bar")) return;
   setTimeout(() => {
     const sel = window.getSelection();
-    const text = sel.toString().trim();
+    const text = sel.toString().replace(/\s+/g, " ").trim();
     if (!text || !sel.rangeCount) return hideSelBar();
     const range = sel.getRangeAt(0);
     const node = range.startContainer.nodeType === 3 ? range.startContainer.parentElement : range.startContainer;
@@ -761,7 +890,7 @@ document.addEventListener("mouseup", (e) => {
     selInfo = { text: text.slice(0, 600), sent_id: sent.dataset.s, word_id: single && word ? word.dataset.w : null };
     const r = range.getBoundingClientRect();
     const bar = $("sel-bar");
-    bar.querySelector('[data-act="definition"]').hidden = !selInfo.word_id;
+    bar.querySelector('[data-act="definition"]').hidden = !selInfo.word_id || mode === "controle";
     bar.style.left = (r.left + r.width / 2 + scrollX) + "px";
     bar.style.top = (r.top + scrollY - 8) + "px";
     bar.hidden = false;
@@ -773,6 +902,7 @@ $("sel-bar").onclick = (e) => {
   const act = b.dataset.act, info = selInfo;
   window.getSelection().removeAllRanges();
   hideSelBar();
+  if (act === "mark") return markHere(info.sent_id);
   if (act === "ask") return openAssistant(info);
   if (act === "definition") return send({ type: "manual_help", word_id: info.word_id, kind: "definition" });
   send({ type: "manual_help", sent_id: info.sent_id, kind: act });
@@ -805,7 +935,7 @@ function ask(question) {
   question = question.trim();
   if (!question || !ws) return;
   const about = chatSelection ? `à propos de « ${chatSelection.text.slice(0, 60)}… »`
-              : currentSent ? `à propos de : « ${document.querySelector(`[data-s="${currentSent}"]`).textContent.slice(0, 60)}… »` : null;
+              : currentSent ? `à propos de : « ${sents.get(currentSent).text.slice(0, 60)}… »` : null;
   addMsg("user", question, about);
   addMsg("bot loading", "Réflexion…").dataset.pending = "1";
   pendingQ++;
@@ -816,7 +946,7 @@ function showAnswer(m) {
   const wait = $("chat-log").querySelector('.msg[data-pending="1"]');
   if (wait) wait.remove();
   pendingQ = Math.max(0, pendingQ - 1);
-  addMsg("bot", m.answer);
+  addMsg(m.error ? "bot error" : "bot", m.answer);
   if (!document.querySelector('[data-tab="assistant"]').classList.contains("active")) toast("L'assistant a répondu.");
 }
 $("chat-form").onsubmit = (e) => { e.preventDefault(); ask($("chat-input").value); $("chat-input").value = ""; };
@@ -843,7 +973,6 @@ const AB_PAIRS = [
 const ob = { like: new Set(), avoid: new Set(), frequency: "normal", detail: 1, ab: [] };
 
 function showOnboarding() {
-  $("onboarding").hidden = false;
   const chips = (id, set, other) => {
     $(id).innerHTML = Object.entries(KIND_NAMES).map(([k, n]) => `<button data-k="${k}">${n}</button>`).join("");
     $(id).onclick = (e) => {

@@ -6,3 +6,12 @@ __pycache__/
 data/
 .pytest_cache/
 *.pyc
+documents/uploads/
+results/
+# supports de cours des enseignants : ne pas publier
+IA-ADAPT_cours_et_projet/
+.venv-tobii/
+vendor/
+# notes internes du groupe (échanges avec les enseignants) : ne pas publier
+docs/RAPPORT_ETAT_ET_PLAN.md
+docs/prive/

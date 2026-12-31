@@ -10,6 +10,9 @@ Mesures (Paramythis et al. 2010 : on évalue chaque couche séparément) :
   - décision      : offres, taux d'acceptation, refus, ignorées, demandes manuelles
   - aide          : aides efficaces (le lecteur repart sans revenir sur la phrase), notes 👍/👎
   - effet global  : durée, score au quiz, NASA-TLX (charge), SUS (utilisabilité)
+
+Les moyennes par condition ne prennent que les séances d'évaluation (textes de démonstration). Les
+séances d'étude (cours) sont comptées à part, avec les réponses aux questions de révision.
 """
 import argparse
 import csv
@@ -25,7 +28,8 @@ COLUMNS = ["fichier", "participant", "document", "condition", "duree_s", "progre
            "fixations", "pct_attribuees", "conf_ligne", "calib_err_px",
            "offres", "acceptees", "refusees", "ignorees", "manuelles", "taux_accept",
            "efficaces", "inefficaces", "utile_oui", "utile_non",
-           "precision", "rappel", "quiz", "tlx", "sus"]
+           "precision", "rappel", "quiz", "tlx", "sus",
+           "usage", "cours", "affichage", "regard", "marques", "latence_indice_ms", "non_vues"]
 
 
 def analyze(path: Path) -> dict | None:
@@ -37,7 +41,8 @@ def analyze(path: Path) -> dict | None:
     for e in ev:
         by[e["event"]].append(e)
     fx = by["fixation"]
-    resp = [e["action"] for e in by["response"]]
+    resp = [e["action"] for e in by["response"] if e.get("seen", True)]     # offre restée hors écran : à part
+    latency = [e["latency_ms"] for e in by["hint_shown"] if e.get("latency_ms") is not None]
     q = by["questionnaire"][-1] if by["questionnaire"] else {}
     offered = set(q.get("offered_sentences", [])) or {e["target"]["sent_id"] for e in by["offer"]}
     labels = set(q.get("difficult_sentences", []))
@@ -68,7 +73,25 @@ def analyze(path: Path) -> dict | None:
         "precision": ratio(hits, len(offered)) if labels else None,
         "rappel": ratio(hits, len(labels)) if labels else None,
         "quiz": q.get("quiz_score"), "tlx": q.get("tlx_raw"), "sus": q.get("sus_score"),
+        "usage": start.get("usage", "evaluation"), "cours": start.get("course"),
+        "affichage": start.get("display", "texte"), "regard": start.get("gaze_source"),
+        "marques": sum(1 if e["on"] else -1 for e in by["mark"]),
+        "latence_indice_ms": round(statistics.median(latency)) if latency else None,
+        "non_vues": sum(1 for e in by["response"] if e.get("seen") is False),
     }
+
+
+def review_progress(paths) -> dict[int, tuple[int, int]]:
+    """Révisions : pour le 1er, 2e, 3e... essai sur un même point, (réponses justes, réponses)."""
+    tries, out = defaultdict(int), {}
+    for path in sorted(paths):
+        for line in path.open(encoding="utf-8"):
+            e = json.loads(line) if line.strip() else {}
+            if e.get("event") == "review_answer":
+                tries[e["id"]] += 1
+                right, total = out.get(tries[e["id"]], (0, 0))
+                out[tries[e["id"]]] = (right + bool(e["correct"]), total + 1)
+    return out
 
 
 def main():
@@ -95,9 +118,9 @@ def main():
     for r in rows:
         print(" | ".join(fmt(r[c]) for c in short))
 
-    print("\nMoyennes par condition :")
+    print("\nMoyennes par condition (évaluation) :")
     for cond in ("adaptatif", "manuel", "controle"):
-        rs = [r for r in rows if r["condition"] == cond]
+        rs = [r for r in rows if r["condition"] == cond and r["usage"] == "evaluation"]
         if not rs:
             continue
         parts = []
@@ -105,6 +128,13 @@ def main():
             vals = [r[c] for r in rs if r[c] is not None]
             parts.append(f"{c}={statistics.mean(vals):.2f}" if vals else f"{c}=-")
         print(f"  {cond:10} (n={len(rs)}) " + "  ".join(parts))
+
+    study = [r for r in rows if r["usage"] == "cours"]
+    if study:
+        print(f"\nSéances d'étude : {len(study)}, {sum(r['duree_s'] for r in study) / 60:.0f} min, "
+              f"{sum(r['marques'] for r in study)} passages marqués, {sum(r['manuelles'] for r in study)} aides demandées")
+    for n, (right, total) in sorted(review_progress(Path(a.logs).glob("*_revision_*.jsonl")).items()):
+        print(f"  révision, essai {n} sur un même point : {right} juste(s) sur {total}")
 
 
 if __name__ == "__main__":

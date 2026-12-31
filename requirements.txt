@@ -7,3 +7,6 @@ pytest
 # tobii-research
 openai
 wordfreq
+pdfplumber
+pypdfium2
+pillow

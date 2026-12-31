@@ -39,7 +39,7 @@ def load_document(path: Path) -> dict:
     text = path.read_text(encoding="utf-8")
     raw_blocks = [b.strip() for b in re.split(r"\n\s*\n", text) if b.strip()]
 
-    doc = {"id": path.stem, "title": path.stem, "blocks": [],
+    doc = {"id": path.stem, "title": path.stem, "display": "texte", "blocks": [],
            "paragraphs": {}, "sentences": {}, "words": {}}
     p_n = s_n = w_n = 0
 

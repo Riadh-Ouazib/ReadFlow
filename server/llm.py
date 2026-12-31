@@ -16,11 +16,15 @@ Fournisseurs (variable READFLOW_LLM, sinon choisi selon les clés présentes) :
   - max_tokens limité selon le niveau de détail ;
   - cache : une même aide (type, passage, terme, détail) n'est générée qu'une fois ;
   - par défaut, le contenu n'est généré que si le lecteur ACCEPTE l'offre
-    (READFLOW_PREFETCH=1 pour le générer dès l'offre : plus rapide, plus coûteux).
+    (READFLOW_PREFETCH=1 pour le générer dès l'offre : plus rapide, plus coûteux) ;
+  - mode économe (READFLOW_ECO=1), pour les tests : prompts courts, contexte réduit à la phrase
+    précédente, réponses de 25 à 70 mots, une seule tentative, cache gardé sur disque.
 """
+import json
 import os
 import re
 import time
+from pathlib import Path
 
 SYSTEM = (
     "Tu es ReadFlow, un assistant de lecture discret pour des étudiants qui lisent "
@@ -56,7 +60,23 @@ LEVEL_HINT = {
     "avance": "Le lecteur est à l'aise dans ce domaine : va droit au but, garde le vocabulaire technique.",
 }
 
-DEFAULT_MODELS = {"nvidia": "nvidia/nemotron-3.5-bolt-e4b", "anthropic": "claude-haiku-5-5"}
+# ---------- mode économe (tests) : mêmes adaptations, moins de tokens ----------
+SYSTEM_ECO = ("Tu aides un étudiant à lire un cours. Réponds en français, simple et exact, en texte brut "
+              "sans Markdown ni LaTeX, sans préambule. Si tu n'es pas sûr, dis-le.")
+TASKS_ECO = {
+    "definition": "Définis « {term} » simplement, puis son rôle dans ce passage.",
+    "reformulation": "Reformule le passage plus simplement, sans perdre d'information.",
+    "explication": "Explique le passage : ce qu'il veut dire et pourquoi c'est important.",
+    "exemple": "Donne un exemple concret qui illustre {focus}.",
+    "resume": "Résume le passage.",
+    "mots_cles": ("Ligne 1 : les 3 à 5 mots-clés du passage, recopiés exactement, séparés par des virgules. "
+                  "Ligne 2 : une phrase sur leur lien."),
+}
+WORDS_ECO = {0: 25, 1: 40, 2: 70}
+MAX_TOKENS_ECO = {0: 80, 1: 140, 2: 220}      # le modèle dépasse un peu : on évite de couper une phrase
+LEVEL_ECO = {"debutant": "Lecteur débutant : pas de jargon.", "avance": "Lecteur avancé : va droit au but."}
+
+DEFAULT_MODELS = {"nvidia": "nvidia/nemotron-3.5-lightning-30b-a3b", "anthropic": "claude-haiku-5-5"}
 NVIDIA_URL = "https://integrate.api.nvidia.com/v1"
 
 
@@ -79,14 +99,43 @@ def _provider() -> str:
 PROVIDER = _provider()
 MODEL = os.environ.get("READFLOW_MODEL") or DEFAULT_MODELS.get(PROVIDER, "")
 PREFETCH = os.environ.get("READFLOW_PREFETCH", "0") == "1"
+ECO = os.environ.get("READFLOW_ECO", "0") == "1"
+CACHE_PATH = Path(__file__).resolve().parent.parent / "data" / "llm_cache.json"   # ignoré par git
+
+
+class HelpError(Exception):
+    """L'aide n'a pas pu être générée. Le message est destiné au lecteur : ce n'est PAS une aide."""
+
+
 USAGE = {"calls": 0, "cache_hits": 0, "tokens_in": 0, "tokens_out": 0}
-_cache: dict[tuple, str] = {}
+
+
+def load_cache() -> dict[str, str]:
+    """Mode économe : les aides déjà payées restent disponibles après un redémarrage."""
+    try:
+        data = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _remember(key: str, text: str):
+    _cache[key] = text
+    if ECO:
+        CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = CACHE_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(_cache, ensure_ascii=False, indent=1), encoding="utf-8")
+        tmp.replace(CACHE_PATH)
+
+
+_cache: dict[str, str] = load_cache() if ECO and PROVIDER != "mock" else {}
 
 
 def _make_client():
     if PROVIDER == "nvidia":
         from openai import AsyncOpenAI
-        return AsyncOpenAI(base_url=NVIDIA_URL, api_key=_nvidia_key(), timeout=30, max_retries=1)
+        return AsyncOpenAI(base_url=NVIDIA_URL, api_key=_nvidia_key(),
+                           timeout=15 if ECO else 30, max_retries=0 if ECO else 1)
     if PROVIDER == "anthropic":
         import anthropic
         return anthropic.AsyncAnthropic()
@@ -95,12 +144,38 @@ def _make_client():
 
 _CLIENT = _make_client()
 print(f"[ReadFlow] LLM : {PROVIDER}{' / ' + MODEL if MODEL else ''}"
-      f" (pré-génération {'activée' if PREFETCH else 'désactivée'})")
+      f" (pré-génération {'activée' if PREFETCH else 'désactivée'}{', mode économe' if ECO else ''})")
+
+
+def system_prompt() -> str:
+    return SYSTEM_ECO if ECO else SYSTEM
+
+
+def build_prompt_eco(kind: str, doc_title: str, target_text: str, context: str,
+                     term: str | None, detail: int, difficulty: float,
+                     level: str = "intermediaire") -> str:
+    """Version courte. Le contexte ne sert qu'à expliquer ou illustrer : ailleurs, le passage suffit."""
+    focus = f"« {term} »" if term else "le passage"
+    lines = [f"Cours : {doc_title}"]
+    if context and kind in ("explication", "exemple"):
+        lines.append(f"Avant : {context}")
+    lines.append(f"Passage : {target_text}")
+    task = TASKS_ECO[kind].format(term=term or target_text, focus=focus)
+    if kind != "mots_cles":
+        task += f" {WORDS_ECO[detail]} mots maximum."
+    lines.append(task)
+    if level in LEVEL_ECO:
+        lines.append(LEVEL_ECO[level])
+    if difficulty >= 0.85:
+        lines.append("Il est bloqué : commence par l'idée la plus simple.")
+    return "\n".join(lines)
 
 
 def build_prompt(kind: str, doc_title: str, target_text: str, context: str,
                  term: str | None, detail: int, difficulty: float,
                  level: str = "intermediaire") -> str:
+    if ECO:
+        return build_prompt_eco(kind, doc_title, target_text, context, term, detail, difficulty, level)
     focus = f"le terme « {term} »" if term else "le passage ciblé"
     task = TASKS[kind].format(term=term or target_text, focus=focus)
     lines = [
@@ -124,12 +199,14 @@ async def generate_help(kind: str, doc_title: str, target_text: str, context: st
                         level: str = "intermediaire") -> str:
     if _CLIENT is None:
         return _mock(kind, target_text, term)
-    key = (kind, target_text, term, detail, level)
+    key = json.dumps([MODEL, ECO, kind, target_text, term, detail, level], ensure_ascii=False)
     if key in _cache:
         USAGE["cache_hits"] += 1
         return _cache[key]
     prompt = build_prompt(kind, doc_title, target_text, context, term, detail, difficulty, level)
-    max_tokens = 150 if kind == "mots_cles" else MAX_TOKENS[detail]
+    max_tokens = (MAX_TOKENS_ECO if ECO else MAX_TOKENS)[detail]
+    if kind == "mots_cles":
+        max_tokens = 100 if ECO else 150
     t0 = time.time()
     try:
         if PROVIDER == "nvidia":
@@ -138,7 +215,7 @@ async def generate_help(kind: str, doc_title: str, target_text: str, context: st
             text, tin, tout = await _call_anthropic(prompt, max_tokens)
     except Exception as e:   # réseau, quota, clé invalide... : on n'interrompt jamais la lecture
         print(f"[LLM] erreur {type(e).__name__}: {str(e)[:200]}")
-        return _error_message(e)
+        raise HelpError(_error_message(e)) from e
     USAGE["calls"] += 1
     USAGE["tokens_in"] += tin
     USAGE["tokens_out"] += tout
@@ -146,24 +223,27 @@ async def generate_help(kind: str, doc_title: str, target_text: str, context: st
           f"(total séance serveur : {USAGE['tokens_in']}+{USAGE['tokens_out']})")
     text = clean_output(text)
     if not text:
-        return "Aucune aide n'a pu être générée pour ce passage."
-    _cache[key] = text
+        raise HelpError("Aucune aide n'a pu être générée pour ce passage.")
+    _remember(key, text)
     return text
 
 
-async def _call_nvidia(prompt: str, max_tokens: int, system: str = SYSTEM) -> tuple[str, int, int]:
+async def _call_nvidia(prompt: str, max_tokens: int, system: str | None = None) -> tuple[str, int, int]:
+    # Les modèles Nemotron « réfléchissent » par défaut : la réflexion consomme tous les tokens
+    # et la réponse arrive vide. On la coupe.
+    extra = {"extra_body": {"chat_template_kwargs": {"enable_thinking": False}}} if "nemotron" in MODEL else {}
     r = await _CLIENT.chat.completions.create(
-        model=MODEL, max_tokens=max_tokens, temperature=0.3,
-        messages=[{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+        model=MODEL, max_tokens=max_tokens, temperature=0.3, **extra,
+        messages=[{"role": "system", "content": system or system_prompt()}, {"role": "user", "content": prompt}],
     )
     text = (r.choices[0].message.content or "").strip()
     u = r.usage
     return text, (u.prompt_tokens if u else 0), (u.completion_tokens if u else 0)
 
 
-async def _call_anthropic(prompt: str, max_tokens: int, system: str = SYSTEM) -> tuple[str, int, int]:
+async def _call_anthropic(prompt: str, max_tokens: int, system: str | None = None) -> tuple[str, int, int]:
     r = await _CLIENT.messages.create(
-        model=MODEL, max_tokens=max_tokens, system=system,
+        model=MODEL, max_tokens=max_tokens, system=system or system_prompt(),
         messages=[{"role": "user", "content": prompt}],
     )
     if r.stop_reason == "refusal":
@@ -199,22 +279,57 @@ async def answer_question(question: str, doc_title: str, focus_text: str, contex
              f"Passage regardé au moment de la question :\n{focus_text}",
              LEVEL_HINT.get(level, LEVEL_HINT["intermediaire"])]
     if history:
-        parts.append("Échanges précédents :\n" + "\n".join(f"Q : {q}\nR : {a}" for q, a in history[-3:]))
+        parts.append("Échanges précédents :\n" + "\n".join(f"Q : {q}\nR : {a}" for q, a in history[-1 if ECO else -3:]))
     parts.append(f"Question : {question}")
+    system, max_tokens = ASSISTANT_SYSTEM, 400
+    if ECO:
+        system, max_tokens = SYSTEM_ECO + " 3 phrases maximum.", 180
     t0 = time.time()
     try:
         if PROVIDER == "nvidia":
-            text, tin, tout = await _call_nvidia("\n\n".join(parts), 400, ASSISTANT_SYSTEM)
+            text, tin, tout = await _call_nvidia("\n\n".join(parts), max_tokens, system)
         else:
-            text, tin, tout = await _call_anthropic("\n\n".join(parts), 400, ASSISTANT_SYSTEM)
+            text, tin, tout = await _call_anthropic("\n\n".join(parts), max_tokens, system)
     except Exception as e:
         print(f"[LLM] erreur {type(e).__name__}: {str(e)[:200]}")
-        return _error_message(e)
+        raise HelpError(_error_message(e)) from e
     USAGE["calls"] += 1
     USAGE["tokens_in"] += tin
     USAGE["tokens_out"] += tout
     print(f"[LLM] question {time.time() - t0:.1f}s {tin}->{tout} tokens")
-    return clean_output(text) or "Je n'ai pas pu répondre à cette question."
+    text = clean_output(text)
+    if not text:
+        raise HelpError("Je n'ai pas pu répondre à cette question.")
+    return text
+
+
+QUESTION_SYSTEM = "Tu écris des questions de révision pour un étudiant. Tu réponds uniquement par un objet JSON."
+
+
+async def write_question(title: str, text: str, context: str, term: str | None, avoid: str | None = None) -> str:
+    """Question à choix multiple sur un passage (texte brut du LLM, vérifié par review.py)."""
+    if _CLIENT is None:
+        raise HelpError("Mode hors ligne.")
+    about = f"le terme « {term} »" if term else "un point important de ce contenu"
+    prompt = "\n".join(x for x in (
+        f"Titre : {title}" if title else "", f"Autour : {context}" if context else "", f"Passage : {text}",
+        f"Écris UNE question à choix multiple en français sur {about}, compréhensible par quelqu'un qui ne voit "
+        "pas le passage : nomme de quoi tu parles, ne dis jamais « le passage ». "
+        "Une seule réponse est juste, et le passage permet de la trouver. Les 3 fausses sont plausibles mais "
+        "clairement fausses. 12 mots maximum par réponse.",
+        f"Ne repose pas la question « {avoid} » : interroge un AUTRE détail du passage." if avoid else "",
+        '{"question": "...", "bonne": "...", "fausses": ["...", "...", "..."]}') if x)
+    try:
+        call = _call_nvidia if PROVIDER == "nvidia" else _call_anthropic
+        raw, tin, tout = await call(prompt, 260, QUESTION_SYSTEM)
+    except Exception as e:
+        print(f"[LLM] erreur {type(e).__name__}: {str(e)[:200]}")
+        raise HelpError(_error_message(e)) from e
+    USAGE["calls"] += 1
+    USAGE["tokens_in"] += tin
+    USAGE["tokens_out"] += tout
+    print(f"[LLM] question de révision {tin}->{tout} tokens")
+    return raw
 
 
 def clean_output(text: str) -> str:

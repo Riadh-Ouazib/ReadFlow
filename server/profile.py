@@ -3,6 +3,7 @@
 Ce qui est appris (sauvegardé dans profiles/<user>.json) :
   1. BÉNÉFICE par type d'aide B(k) : une loi Beta(a, b) par type.
      accepter -> a += 1 ; refuser -> b += 1 ; ignorer -> b += 0.5.
+     Une offre jamais VUE (hors de l'écran) n'apprend rien : ce n'est pas un refus.
      Le choix du type se fait par échantillonnage de Thompson.
   2. COÛT D'INTERRUPTION C (Horvitz 1999 ; PRISM 2026). On propose une aide si
          P(difficulté) × B(k) ≥ C
@@ -20,8 +21,11 @@ Ce qui est appris (sauvegardé dans profiles/<user>.json) :
      plus redéfini automatiquement. Le redemander fait redescendre P(connu).
   6. NIVEAU DE DÉTAIL (0 court, 1 moyen, 2 détaillé) envoyé au LLM.
   7. DÉTECTEUR personnalisé : poids du score corrigés par régression logistique
-     en ligne (aide acceptée/demandée = vraie difficulté, refusée = fausse alerte).
+     en ligne (aide acceptée/demandée = vraie difficulté, refusée = fausse alerte ;
+     passage marqué « difficile » par le lecteur = vraie difficulté, poids 0,5).
   8. PROFIL OUVERT (Bull & Kay) : le lecteur voit tout cela et peut le corriger.
+  Commun à tous les cours : vitesse de lecture, tolérance aux interruptions, préférences d'aide.
+  Propre à chaque cours (data["courses"][id]) : niveau, termes connus, points à revoir, position.
   9. PRÉFÉRENCES DÉCLARÉES (accueil facultatif) : elles servent de POINT DE DÉPART
      (pseudo-observations dans les lois Beta, fréquence, longueur). Le comportement
      réel s'y ajoute et finit par l'emporter. On garde les deux pour comparer
@@ -30,6 +34,7 @@ Ce qui est appris (sauvegardé dans profiles/<user>.json) :
 import json
 import math
 import random
+import time
 from pathlib import Path
 
 KINDS = ["definition", "reformulation", "explication", "exemple", "resume", "mots_cles"]
@@ -44,6 +49,8 @@ COST_RANGE = (0.15, 0.60)
 COOLDOWN_RANGE = (15.0, 120.0)
 LEARNING_RATE = 0.05     # assez lent : un refus isolé ne doit pas "éteindre" le détecteur
 BKT_PRIOR, BKT_LEARN, BKT_FORGET, KNOWN = 0.1, 0.75, 0.3, 0.7
+LABEL_WEIGHT = 0.5       # passage marqué par le lecteur : fiable, mais moins direct qu'une demande
+READING_MEMORY = 30      # poids maximum des séances passées dans la vitesse de lecture
 
 
 def default_profile(user: str) -> dict:
@@ -63,7 +70,19 @@ def default_profile(user: str) -> dict:
         "behavior": {k: {"acc": 0, "rej": 0, "req": 0} for k in KINDS},   # comportement observé
         "sessions": 0,
         "counts": {"offers": 0, "accepted": 0, "rejected": 0, "ignored": 0, "manual": 0,
-                   "resolved": 0, "unresolved": 0},
+                   "resolved": 0, "unresolved": 0, "unseen": 0},
+        "courses": {},             # cours -> default_course()
+        "reading": {},             # vitesse de lecture, par source de regard et type d'affichage
+    }
+
+
+def default_course() -> dict:
+    return {
+        "level": None,             # None : niveau général du lecteur
+        "terms": {},               # terme -> P(connu)
+        "points": [],              # points à revoir (voir review.py)
+        "progress": {},            # document -> {group, seen, total, t}
+        "last": None,              # dernier document ouvert
     }
 
 
@@ -71,11 +90,26 @@ def _clip(x, lo, hi):
     return max(lo, min(hi, x))
 
 
+# Profils déjà ouverts dans ce serveur : {fichier: (date du fichier, données)}. Une séance, la page
+# du cours et la préparation des questions partagent les mêmes données au lieu de s'écraser.
+_OPEN: dict[Path, tuple[int | None, dict]] = {}
+
+
 class Profile:
-    def __init__(self, user: str, folder: Path):
-        self.path = folder / f"{user}.json"
+    def __init__(self, user: str, folder: Path, course: str | None = None):
+        self.path = (folder / f"{user}.json").resolve()
+        self.course = course
         folder.mkdir(parents=True, exist_ok=True)
-        self.data = default_profile(user)
+        mtime = self.path.stat().st_mtime_ns if self.path.exists() else None
+        known = _OPEN.get(self.path)
+        if known and known[0] == mtime:
+            self.data = known[1]
+        else:
+            self.data = self._load(user)
+            _OPEN[self.path] = (mtime, self.data)
+
+    def _load(self, user: str) -> dict:
+        data = default_profile(user)
         if self.path.exists():
             old = json.loads(self.path.read_text(encoding="utf-8"))
             # migration des anciens profils (seuil -> coût d'interruption)
@@ -85,10 +119,44 @@ class Profile:
             for k, v in default_profile(user)["counts"].items():
                 old.setdefault("counts", {}).setdefault(k, v)
             old.setdefault("behavior", default_profile(user)["behavior"])
-            self.data.update(old)
+            data.update(old)
+        return data
 
     def save(self):
-        self.path.write_text(json.dumps(self.data, indent=2, ensure_ascii=False), encoding="utf-8")
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.data, indent=2, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(self.path)
+        _OPEN[self.path] = (self.path.stat().st_mtime_ns, self.data)
+
+    # ----- propre au cours -----
+    @property
+    def course_data(self) -> dict:
+        courses = self.data["courses"]
+        if self.course not in courses:
+            courses[self.course] = default_course()
+            if self.course == "demo":        # anciens profils : ils ne connaissaient que ces textes
+                courses[self.course]["terms"] = dict(self.data["terms"])
+        return courses[self.course]
+
+    @property
+    def terms(self) -> dict:
+        return self.course_data["terms"] if self.course else self.data["terms"]
+
+    def _set_level(self, level):
+        if level in LEVELS:
+            (self.course_data if self.course else self.data)["level"] = level
+
+    def on_position(self, doc_id: str, group: str, seen: int, total: int, page: int | None = None):
+        """Jusqu'où le lecteur est allé dans un document (mots, ou diapos), et la diapo affichée."""
+        c = self.course_data
+        c["progress"][doc_id] = {"group": group, "seen": seen, "total": total, "page": page,
+                                 "t": time.strftime("%Y-%m-%d %H:%M")}
+        c["last"] = doc_id
+        self.save()
+
+    def drop_course(self, cid: str):
+        if self.data["courses"].pop(cid, None) is not None:
+            self.save()
 
     # ----- utilisé par la boucle courte -----
     @property
@@ -100,7 +168,9 @@ class Profile:
     @property
     def detail(self) -> int: return self.data["detail"]
     @property
-    def level(self) -> str: return self.data.get("level", "intermediaire")
+    def level(self) -> str:
+        own = self.course_data["level"] if self.course else None
+        return own or self.data.get("level", "intermediaire")
 
     @property
     def threshold(self) -> float:
@@ -126,14 +196,19 @@ class Profile:
         return max(cands, key=self.benefit)
 
     def knows(self, term: str) -> bool:
-        return self.data["terms"].get(term.lower(), BKT_PRIOR) >= KNOWN
+        return self.terms.get(term.lower(), BKT_PRIOR) >= KNOWN
 
     # ----- mises à jour (boucle longue) -----
     def on_offer(self):
         self.data["counts"]["offers"] += 1
 
-    def on_outcome(self, kind: str, outcome: str, features: dict | None, term: str | None = None):
+    def on_outcome(self, kind: str, outcome: str, features: dict | None, term: str | None = None,
+                   seen: bool = True):
         """outcome ∈ {accept, reject, ignore}"""
+        if outcome == "ignore" and not seen:
+            self.data["counts"]["unseen"] += 1
+            self.save()
+            return
         pref = self.data["help_prefs"][kind]
         c = self.data["counts"]
         if outcome == "accept":
@@ -181,12 +256,41 @@ class Profile:
         self.data["behavior"][kind]["req"] += 1
         if term:
             t = term.lower()
-            if t in self.data["terms"]:          # il redemande un terme "connu" : pas acquis
-                self.data["terms"][t] *= BKT_FORGET
+            if t in self.terms:          # il redemande un terme "connu" : pas acquis
+                self.terms[t] *= BKT_FORGET
             self._learn_term(term)
         if features:
             self._train_detector(features, 1, 1.0)
         self.data["interrupt_cost"] = _clip(self.cost - 0.015, *COST_RANGE)
+        self.save()
+
+    def learn_labels(self, examples: list[tuple[dict, int]]):
+        """Passages que le lecteur a marqués lui-même : (indices, 1 = difficile)."""
+        for feats, label in examples:
+            self._train_detector(feats, label, LABEL_WEIGHT)
+        if examples:
+            self.save()
+
+    def on_reading_speed(self, key: str, measured: dict | None):
+        """Moyenne pondérée avec les séances précédentes (key : source du regard + affichage)."""
+        if not measured:
+            return
+        old, n = self.data["reading"].get(key), measured["n"]
+        if old:
+            n0 = min(old["n"], READING_MEMORY)
+            measured = {k: round((old[k] * n0 + measured[k] * n) / (n0 + n), 2) for k in ("ms_per_unit", "fix_ms")}
+            measured["n"] = n0 + n
+        self.data["reading"][key] = measured
+        self.save()
+
+    def restore_term(self, term: str | None, before: float | None):
+        """L'aide n'est jamais arrivée : le lecteur n'a pas pu apprendre ce terme."""
+        if not term:
+            return
+        if before is None:
+            self.terms.pop(term.lower(), None)
+        else:
+            self.terms[term.lower()] = before
         self.save()
 
     def on_quiz(self, score: float):
@@ -224,8 +328,7 @@ class Profile:
             self.data["cooldown_s"] = {"rare": 60.0, "normal": 40.0, "souvent": 25.0}[freq]
         if prefs.get("detail") in (0, 1, 2):
             self.data["detail"] = prefs["detail"]
-        if prefs.get("level") in LEVELS:
-            self.data["level"] = prefs["level"]
+        self._set_level(prefs.get("level"))
         self.data["declared"] = {"kinds": liked, "avoid": avoid, "ab": ab, "frequency": freq,
                                  "detail": prefs.get("detail")}
         self.save()
@@ -250,16 +353,19 @@ class Profile:
             self.data["interrupt_cost"] = round(hi - f * (hi - lo), 4)
         if changes.get("detail") in (0, 1, 2):
             self.data["detail"] = changes["detail"]
-        if changes.get("level") in LEVELS:
-            self.data["level"] = changes["level"]
+        self._set_level(changes.get("level"))
         if "disabled" in changes:
             self.data["disabled"] = [k for k in changes["disabled"] if k in KINDS]
         if changes.get("forget_term"):
-            self.data["terms"].pop(changes["forget_term"].lower(), None)
+            self.terms.pop(changes["forget_term"].lower(), None)
         if changes.get("reset"):
-            keep = {"user": self.data["user"], "level": self.data["level"],
+            # on oublie ce qui a été appris, mais on garde la place et les points de chaque cours
+            for c in self.data["courses"].values():
+                c["terms"] = {}
+            keep = {"user": self.data["user"], "level": self.data["level"], "courses": self.data["courses"],
                     "request_model": self.data.get("request_model")}
-            self.data = {**default_profile(self.data["user"]), **keep}
+            self.data.clear()                      # même objet : les autres vues ouvertes suivent
+            self.data.update({**default_profile(keep["user"]), **keep})
         self.save()
 
     def summary(self) -> dict:
@@ -272,7 +378,7 @@ class Profile:
             "cooldown_s": round(d["cooldown_s"], 1),
             "prefs": {k: round(self.benefit(k), 2) for k in KINDS},
             "disabled": d["disabled"],
-            "known_terms": sorted(t for t, p in d["terms"].items() if p >= KNOWN),
+            "known_terms": sorted(t for t, p in self.terms.items() if p >= KNOWN),
             "detector": {k: round(v, 2) for k, v in d["detector"].items()},
             "counts": d["counts"], "sessions": d["sessions"], "quiz_history": d["quiz_history"],
             "declared": d.get("declared"), "observed": self.observed_prefs(),
@@ -281,8 +387,8 @@ class Profile:
     # ----- interne -----
     def _learn_term(self, term: str):
         t = term.lower()
-        p = self.data["terms"].get(t, BKT_PRIOR)
-        self.data["terms"][t] = round(p + (1 - p) * BKT_LEARN, 3)
+        p = self.terms.get(t, BKT_PRIOR)
+        self.terms[t] = round(p + (1 - p) * BKT_LEARN, 3)
 
     def _push_recent(self, label: int):
         self.data["recent"] = (self.data["recent"] + [label])[-10:]
