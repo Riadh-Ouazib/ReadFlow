@@ -1,0 +1,10 @@
+participant,condition_1,texte_1,condition_2,texte_2,condition_3,texte_3
+P01,adaptatif,etude_photosynthese,manuel,etude_politique_monetaire,controle,etude_datation
+P02,manuel,etude_datation,controle,etude_photosynthese,adaptatif,etude_politique_monetaire
+P03,controle,etude_politique_monetaire,adaptatif,etude_datation,manuel,etude_photosynthese
+P04,adaptatif,etude_photosynthese,controle,etude_politique_monetaire,manuel,etude_datation
+P05,controle,etude_datation,manuel,etude_photosynthese,adaptatif,etude_politique_monetaire
+P06,manuel,etude_politique_monetaire,adaptatif,etude_datation,controle,etude_photosynthese
+P07,adaptatif,etude_politique_monetaire,manuel,etude_datation,controle,etude_photosynthese
+P08,manuel,etude_photosynthese,controle,etude_politique_monetaire,adaptatif,etude_datation
+P09,controle,etude_datation,adaptatif,etude_photosynthese,manuel,etude_politique_monetaire

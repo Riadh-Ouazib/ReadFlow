@@ -1,0 +1,90 @@
+[
+ {
+  "q": "Qu'est-ce qui distingue deux isotopes d'un même élément ?",
+  "choices": [
+   "Leur nombre de protons",
+   "Leur température",
+   "Leur âge",
+   "Leur nombre de neutrons"
+  ],
+  "answer": 3,
+  "type": "fait"
+ },
+ {
+  "q": "Où se forme le carbone 14 ?",
+  "choices": [
+   "Dans les os des animaux",
+   "Dans la haute atmosphère",
+   "Dans les laves liquides",
+   "Dans les cernes des arbres"
+  ],
+  "answer": 1,
+  "type": "fait"
+ },
+ {
+  "q": "À quoi sert la dendrochronologie dans ce texte ?",
+  "choices": [
+   "À corriger les âges obtenus avec le carbone 14",
+   "À dater les laves",
+   "À mesurer l'argon des cristaux",
+   "À produire du carbone 14"
+  ],
+  "answer": 0,
+  "type": "fait"
+ },
+ {
+  "q": "Pourquoi l'argon permet-il de dater une lave ?",
+  "choices": [
+   "Il est absorbé par les plantes voisines",
+   "Il se transforme en carbone 14",
+   "Il s'échappe de la lave liquide, puis reste piégé une fois qu'elle est solide",
+   "Sa demi-vie est de 5 700 ans"
+  ],
+  "answer": 2,
+  "type": "fait"
+ },
+ {
+  "q": "Il reste un huitième du carbone 14 de départ dans un charbon. Quel est son âge, à peu près ?",
+  "choices": [
+   "5 700 ans",
+   "17 000 ans",
+   "11 400 ans",
+   "45 000 ans"
+  ],
+  "answer": 1,
+  "type": "inference"
+ },
+ {
+  "q": "Une roche volcanique a été fortement réchauffée longtemps après sa formation. Que risque la mesure par l'argon ?",
+  "choices": [
+   "Donner un âge trop élevé",
+   "Ne rien changer",
+   "Donner l'âge des atomes de potassium",
+   "Donner un âge trop faible"
+  ],
+  "answer": 3,
+  "type": "inference"
+ },
+ {
+  "q": "On veut dater un outil en pierre taillée trouvé près d'un ancien foyer. Que peut-on faire avec le carbone 14 ?",
+  "choices": [
+   "Dater directement la pierre",
+   "Dater l'outil si on le chauffe par paliers",
+   "Dater le charbon du foyer, pas l'outil",
+   "Rien : le carbone 14 ne date que les roches"
+  ],
+  "answer": 2,
+  "type": "inference"
+ },
+ {
+  "q": "Un fossile se trouve entre deux couches de cendres, datées de 80 et 76 millions d'années. Que peut-on conclure ?",
+  "choices": [
+   "Il a entre 76 et 80 millions d'années",
+   "Il a exactement 78 millions d'années",
+   "Il a moins de 76 millions d'années",
+   "Son âge est celui des débris qui l'entourent"
+  ],
+  "answer": 0,
+  "type": "inference"
+ }
+]

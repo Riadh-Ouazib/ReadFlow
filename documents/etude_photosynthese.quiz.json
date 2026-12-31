@@ -1,0 +1,90 @@
+[
+ {
+  "q": "Où se déroule l'étape qui capte la lumière ?",
+  "choices": [
+   "Dans le stroma",
+   "Dans la membrane des thylakoïdes",
+   "Dans les stomates",
+   "Dans le noyau de la cellule"
+  ],
+  "answer": 1,
+  "type": "fait"
+ },
+ {
+  "q": "D'où vient le dioxygène libéré par les plantes ?",
+  "choices": [
+   "De la molécule d'eau",
+   "Du dioxyde de carbone",
+   "Des sucres",
+   "De la chlorophylle"
+  ],
+  "answer": 0,
+  "type": "fait"
+ },
+ {
+  "q": "Que fabrique l'ATP synthase quand les protons la traversent ?",
+  "choices": [
+   "Du dioxygène",
+   "De la chlorophylle",
+   "Du dioxyde de carbone",
+   "De l'ATP"
+  ],
+  "answer": 3,
+  "type": "fait"
+ },
+ {
+  "q": "Qu'est-ce que la photorespiration ?",
+  "choices": [
+   "La respiration de la plante pendant la nuit",
+   "La cassure de l'eau par la lumière",
+   "La fixation de dioxygène à la place du dioxyde de carbone",
+   "La fermeture des pores de la feuille"
+  ],
+  "answer": 2,
+  "type": "fait"
+ },
+ {
+  "q": "On éclaire une plante uniquement avec de la lumière verte. Que prévoit le texte ?",
+  "choices": [
+   "Une photosynthèse maximale, car les feuilles sont vertes",
+   "Une photosynthèse faible, car le vert est mal absorbé",
+   "Aucun changement : la couleur ne compte pas",
+   "Un arrêt de la photorespiration"
+  ],
+  "answer": 1,
+  "type": "inference"
+ },
+ {
+  "q": "Pourquoi le nom « phase obscure » est-il trompeur ?",
+  "choices": [
+   "Elle a lieu seulement en plein soleil",
+   "Elle produit elle-même de la lumière",
+   "Elle se déroule dans les thylakoïdes",
+   "Cette étape dépend de produits qui manquent vite sans lumière"
+  ],
+  "answer": 3,
+  "type": "inference"
+ },
+ {
+  "q": "On rend la membrane des thylakoïdes perméable aux protons. Quel est l'effet le plus direct ?",
+  "choices": [
+   "Le gradient disparaît et la production d'ATP chute",
+   "Le dioxyde de carbone entre plus vite",
+   "La RuBisCO devient plus sélective",
+   "La chlorophylle absorbe le vert"
+  ],
+  "answer": 0,
+  "type": "inference"
+ },
+ {
+  "q": "Dans quelle région le maïs perd-il son avantage sur le blé ?",
+  "choices": [
+   "Une région chaude et sèche",
+   "Une région chaude et très ensoleillée",
+   "Une région fraîche et humide",
+   "Une région où les stomates restent fermés"
+  ],
+  "answer": 2,
+  "type": "inference"
+ }
+]

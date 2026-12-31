@@ -1,0 +1,90 @@
+[
+ {
+  "q": "À qui la banque centrale prête-t-elle ?",
+  "choices": [
+   "Aux ménages",
+   "Aux entreprises",
+   "Aux banques commerciales",
+   "À tous ceux qui le demandent"
+  ],
+  "answer": 2,
+  "type": "fait"
+ },
+ {
+  "q": "Pourquoi l'inflation visée n'est-elle pas nulle ?",
+  "choices": [
+   "Pour garder une marge contre la déflation",
+   "Pour augmenter les impôts",
+   "Pour faire baisser les salaires",
+   "Parce qu'elle est impossible à mesurer"
+  ],
+  "answer": 0,
+  "type": "fait"
+ },
+ {
+  "q": "Comment obtient-on le taux réel ?",
+  "choices": [
+   "En ajoutant l'inflation attendue au taux nominal",
+   "En retirant l'inflation attendue du taux nominal",
+   "En divisant le taux nominal par deux",
+   "En prenant le taux directeur de l'année précédente"
+  ],
+  "answer": 1,
+  "type": "fait"
+ },
+ {
+  "q": "En quoi consiste l'assouplissement quantitatif ?",
+  "choices": [
+   "Relever fortement le taux directeur",
+   "Distribuer des billets aux ménages",
+   "Supprimer la dette des entreprises",
+   "Acheter massivement des obligations"
+  ],
+  "answer": 3,
+  "type": "fait"
+ },
+ {
+  "q": "Le taux nominal est de 3 % et l'inflation attendue de 1 %. Dans un autre pays : 6 % et 7 %. Où le crédit est-il réellement le plus cher ?",
+  "choices": [
+   "Dans le premier pays",
+   "Dans le second pays",
+   "Il coûte autant dans les deux",
+   "On ne peut rien en dire"
+  ],
+  "answer": 0,
+  "type": "inference"
+ },
+ {
+  "q": "Pourquoi une banque centrale peut-elle relever ses taux alors que l'inflation est encore faible ?",
+  "choices": [
+   "Parce qu'elle cherche à provoquer une déflation",
+   "Parce que le taux directeur ne change pas la demande",
+   "Parce que ses décisions agissent avec retard et qu'elle suit ses prévisions",
+   "Parce que l'inflation observée est toujours fausse"
+  ],
+  "answer": 2,
+  "type": "inference"
+ },
+ {
+  "q": "Une obligation verse 5 euros par an. Son prix passe de 100 à 125 euros. Que devient son rendement ?",
+  "choices": [
+   "Il monte de 5 % à 6,25 %",
+   "Il reste à 5 %",
+   "Il devient nul",
+   "Il baisse de 5 % à 4 %"
+  ],
+  "answer": 3,
+  "type": "inference"
+ },
+ {
+  "q": "Deux banques centrales font face à la même hausse des prix. Laquelle aura le moins besoin d'augmenter ses taux ?",
+  "choices": [
+   "Celle qui change souvent de cible",
+   "Celle dont chacun croit qu'elle tiendra sa cible",
+   "Celle dont les anticipations ne sont pas ancrées",
+   "Celle qui possède le plus de billets"
+  ],
+  "answer": 1,
+  "type": "inference"
+ }
+]
