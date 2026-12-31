@@ -28,6 +28,18 @@ Ouvrir <http://localhost:8000>. Il faut Python 3.10 ou plus récent.
 3. **Lecture**. Une aide peut apparaître dans la marge : « Voir », « Non », ou ne rien faire.
 4. **Fin**. Dans un cours : la liste des points à garder. Sur un texte de démonstration : phrases difficiles, quiz, charge, avis.
 
+L'espace d'un cours : reprendre où l'on s'était arrêté, réviser, ajouter un PDF.
+
+![Espace d'un cours, avec ses documents et ses points à revoir](images/espace-de-cours.png)
+
+Pendant la lecture, une aide proposée dans la marge. Le texte ne bouge pas.
+
+![Une définition proposée à côté de la phrase concernée](images/lecture-adaptative.png)
+
+À la fin, les points gardés pour la séance suivante. On décoche ce qui est déjà clair.
+
+![Liste des points à revoir à la fin d'une séance](images/fin-de-seance.png)
+
 | Pour… | Faire |
 |---|---|
 | Une aide sur la phrase regardée | **Espace**, ou « Aide ici » |
@@ -39,6 +51,10 @@ Ouvrir <http://localhost:8000>. Il faut Python 3.10 ou plus récent.
 | Voir le point de regard | **G** |
 | Fermer une aide | **Échap** |
 | Voir et corriger ce que ReadFlow a appris | onglet « Profil » |
+
+L'onglet « Profil » montre tout ce qui a été appris, et tout se corrige :
+
+<img src="images/profil-ouvert.png" alt="Onglet Profil : fréquence et longueur des aides, niveau, réussite estimée par situation" width="340">
 
 L'assistant (onglet « Assistant ») sait quelle phrase est regardée : « je ne comprends pas ça » suffit.
 
