@@ -157,3 +157,20 @@ def test_the_previous_sentence_counts_too(api):
     for context in ("On calcule des scores.", "On mesure des distances."):
         asyncio.run(llm.generate_help("rappel", "Titre", SENT, context, term=None, detail=1, difficulty=0.6))
     assert len(api.calls) == 2
+
+
+@pytest.mark.parametrize("env, expected", [
+    ({"READFLOW_LLM": "nvidia"}, "mock"),                                    # .env.example copié tel quel : pas de clé
+    ({"READFLOW_LLM": "nvidia", "NVIDIA_API_KEY": ""}, "mock"),
+    ({"READFLOW_LLM": "anthropic", "NVIDIA_API_KEY": "x"}, "mock"),          # on ne change pas de fournisseur en silence
+    ({"READFLOW_LLM": "nvidia", "NVIDIA_API_KEY": "x"}, "nvidia"),
+    ({"READFLOW_LLM": "mock", "NVIDIA_API_KEY": "x"}, "mock"),
+    ({"ANTHROPIC_API_KEY": "x"}, "anthropic"),
+    ({}, "mock"),
+])
+def test_without_a_key_the_help_is_fake_instead_of_crashing(monkeypatch, env, expected):
+    for k in ("READFLOW_LLM", "NVIDIA_API_KEY", "NIVIDIA_API_KEY", "ANTHROPIC_API_KEY"):
+        monkeypatch.delenv(k, raising=False)
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    assert llm._provider() == expected

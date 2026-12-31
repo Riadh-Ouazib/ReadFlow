@@ -100,13 +100,13 @@ def _nvidia_key() -> str | None:
 
 def _provider() -> str:
     p = os.environ.get("READFLOW_LLM", "").lower()
-    if p in ("nvidia", "anthropic", "mock"):
+    keys = {"nvidia": _nvidia_key(), "anthropic": os.environ.get("ANTHROPIC_API_KEY")}
+    if p == "mock":
         return p
-    if _nvidia_key():
-        return "nvidia"
-    if os.environ.get("ANTHROPIC_API_KEY"):
-        return "anthropic"
-    return "mock"
+    if p in keys and not keys[p]:
+        print(f"[ReadFlow] Pas de clé pour « {p} » dans .env : les aides seront FACTICES.")
+        return "mock"
+    return p if p in keys else next((name for name, key in keys.items() if key), "mock")
 
 
 PROVIDER = _provider()
