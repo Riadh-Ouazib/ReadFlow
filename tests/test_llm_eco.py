@@ -116,4 +116,27 @@ def test_prompt_says_what_blocked_the_reader(monkeypatch, eco):
 def test_reminder_prompt_contains_the_previous_sentence(monkeypatch, eco):
     monkeypatch.setattr(llm, "ECO", eco)
     prompt = llm.build_prompt("rappel", "Cours", "Ils sont divisés par une racine.", "On calcule des scores.", None, 1, 0.5)
-    assert "On calcule des scores." in prompt and "« il »" in prompt
+    assert "On calcule des scores." in prompt and "« Ils »" in prompt
+
+
+@pytest.mark.parametrize("eco", [True, False])
+def test_link_reminder_names_the_words_of_this_sentence(monkeypatch, eco):
+    """Des mots donnés en exemple dans la consigne (« il », « ce ») étaient commentés à la place du texte."""
+    monkeypatch.setattr(llm, "ECO", eco)
+    ask = lambda text: llm.build_prompt("rappel", "Cours", text, "On calcule des scores.", None, 1, 0.5)  # noqa: E731
+    with_words = ask("Ces scores sont ensuite divisés par une racine.")
+    assert "« Ces scores »" in with_words and "ainsi" not in with_words
+    assert "prolonge" in ask("La division par une racine vient ensuite.")
+
+
+def test_a_corrected_instruction_does_not_give_the_old_answer(api, monkeypatch):
+    ask("rappel")
+    monkeypatch.setitem(llm.TASKS_ECO, "rappel", "Une meilleure consigne.")
+    ask("rappel")
+    assert len(api.calls) == 2
+
+
+def test_the_previous_sentence_counts_too(api):
+    for context in ("On calcule des scores.", "On mesure des distances."):
+        asyncio.run(llm.generate_help("rappel", "Titre", SENT, context, term=None, detail=1, difficulty=0.6))
+    assert len(api.calls) == 2

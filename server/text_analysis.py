@@ -49,6 +49,7 @@ _REFERS = re.compile(
     r"(?:s['’])?(?:ils?|elles?)\b|(?:celui|celle|ceux|celles)-(?:ci|là)\b|(?:cela|ceci|ce|cet|cette|ces)\b"
     r"|ce(?:tte)? derni|les deux\b|(?:donc|ainsi|par conséquent|par ailleurs|cependant|toutefois|pourtant|mais|or"
     r"|en effet|de même|à l['’]inverse)\b", re.I)
+_CONNECTOR = re.compile(r"(?:donc|ainsi|par|cependant|toutefois|pourtant|mais|or|en effet|de même|à l['’]inverse)\b", re.I)
 _POINTS_BACK = re.compile(r"\b(?:ce|cet|cette|ces)\s+(?!(?:qui|que|dont|qu|sont|n|ne|à)\b)\w{3,}|\b(?:le|la|les) précédente?s?\b", re.I)
 _IMPERSONAL = re.compile(r"(?:s['’])?il (?:n['’]|ne |en )?(?:faut|faudra|fallait|est (?:possible|important|nécessaire|utile"
                          r"|difficile|courant|clair)|y a|y avait|s['’]agit|existe|suffit|convient)\b", re.I)
@@ -93,6 +94,13 @@ def _needs_previous(text: str) -> bool:
     if _POINTS_BACK.search(text):
         return True
     return bool(_REFERS.match(text)) and not _IMPERSONAL.match(text) and not text.rstrip().endswith(";")
+
+
+def link_words(text: str) -> str | None:
+    """Les mots qui désignent quelque chose de la phrase d'avant (« Ces scores », « Il »), pour l'aide « Rappel du
+    lien ». Un connecteur (« Mais ») relie les phrases, mais ne désigne rien."""
+    m = _POINTS_BACK.search(text) or (None if _IMPERSONAL.match(text) else _REFERS.match(text))
+    return m.group(0) if m and not _CONNECTOR.match(m.group(0)) else None
 
 
 def analyse(doc: dict) -> dict:
