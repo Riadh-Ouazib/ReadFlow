@@ -6,7 +6,7 @@ import pytest
 from fastapi import HTTPException
 
 from server import main
-from server.courses import DEMO, UNSORTED
+from server.courses import DEMO, UNSORTED, CourseStore
 from server.pdf_import import UploadStore
 from server.profile import Profile
 from server.session import Session
@@ -173,3 +173,20 @@ def test_course_level_can_be_changed_from_its_page(app):
     c = main.create_course({"name": "A"})
     main.set_course_level(c["id"], {"user": "riadh", "level": "debutant"})
     assert main.get_course(c["id"], "riadh")["level"] == "debutant"
+
+
+def test_courses_created_at_the_same_time_are_all_kept(tmp_path):
+    """Deux requêtes simultanées (double-clic, deux onglets) : ni erreur, ni cours perdu."""
+    from concurrent.futures import ThreadPoolExecutor
+    store = CourseStore(tmp_path / "courses" / "courses.json")
+    with ThreadPoolExecutor(8) as pool:
+        made = list(pool.map(lambda i: store.create(f"Cours {i}"), range(40)))
+    assert sorted(c["id"] for c in store.all()) == sorted(c["id"] for c in made) and len(made) == 40
+
+
+def test_a_profile_saved_at_the_same_time_stays_readable(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    p = Profile("u", tmp_path)
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda i: p.save(), range(40)))
+    assert json.loads((tmp_path / "u.json").read_text(encoding="utf-8"))["user"] == "u"

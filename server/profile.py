@@ -37,6 +37,7 @@ Ce qui est appris (sauvegardé dans profiles/<user>.json) :
      « déclaré » et « observé ».
 """
 import json
+import threading
 import time
 from pathlib import Path
 
@@ -113,6 +114,7 @@ def _clip(x, lo, hi):
 # Profils déjà ouverts dans ce serveur : {fichier: (date du fichier, données)}. Une séance, la page
 # du cours et la préparation des questions partagent les mêmes données au lieu de s'écraser.
 _OPEN: dict[Path, tuple[int | None, dict]] = {}
+_SAVING = threading.Lock()      # deux requêtes simultanées n'écrivent pas le même fichier temporaire
 
 
 class Profile:
@@ -150,10 +152,11 @@ class Profile:
         return data
 
     def save(self):
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.data, indent=2, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(self.path)
-        _OPEN[self.path] = (self.path.stat().st_mtime_ns, self.data)
+        with _SAVING:
+            tmp = self.path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.data, indent=2, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(self.path)
+            _OPEN[self.path] = (self.path.stat().st_mtime_ns, self.data)
 
     # ----- propre au cours -----
     @property

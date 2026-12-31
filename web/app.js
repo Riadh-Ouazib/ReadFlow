@@ -62,7 +62,7 @@ async function begin(opts) {
   document.body.classList.toggle("in-course", inCourse);
   document.title = `${doc.title} · ReadFlow`;
   $("doc-title").textContent = doc.title;
-  $("mode-badge").textContent = mode;
+  $("mode-badge").textContent = { adaptatif: "Adaptatif", manuel: "Manuel", controle: "Contrôle" }[mode];
   $("mode-badge").className = `badge ${mode}`;
   $("mark-here").hidden = !inCourse;
   $("sel-bar").querySelector('[data-act="mark"]').hidden = !inCourse;

@@ -8,6 +8,7 @@ Deux cours existent toujours et ne se modifient pas :
   - « Sans cours »    : les PDF importés qui ne sont rangés nulle part (affiché s'il y en a).
 """
 import json
+import threading
 import time
 from pathlib import Path
 
@@ -24,6 +25,7 @@ class CourseError(ValueError):
 class CourseStore:
     def __init__(self, path: Path):
         self.path = path
+        self._lock = threading.Lock()        # FastAPI sert deux requêtes à la fois : une seule modifie la liste
 
     def all(self) -> list[dict]:
         """Cours créés par le lecteur, dans l'ordre de création."""
@@ -54,23 +56,26 @@ class CourseStore:
             raise CourseError("Ce cours ne peut pas être modifié.")
 
     def create(self, name: str) -> dict:
-        name = self._check_name(name)
-        used = set(SYSTEM) | {c["id"] for c in self.all()}
-        base = cid = slug(name)
-        n = 2
-        while cid in used:
-            cid, n = f"{base}-{n}", n + 1
-        course = {"id": cid, "name": name, "created": time.strftime("%Y-%m-%d %H:%M")}
-        self._save(self.all() + [course])
-        return course
+        with self._lock:
+            name = self._check_name(name)
+            used = set(SYSTEM) | {c["id"] for c in self.all()}
+            base = cid = slug(name)
+            n = 2
+            while cid in used:
+                cid, n = f"{base}-{n}", n + 1
+            course = {"id": cid, "name": name, "created": time.strftime("%Y-%m-%d %H:%M")}
+            self._save(self.all() + [course])
+            return course
 
     def rename(self, cid: str, name: str) -> dict:
-        self._own(cid)
-        name = self._check_name(name, but=cid)
-        items = [{**c, "name": name} if c["id"] == cid else c for c in self.all()]
-        self._save(items)
-        return next(c for c in items if c["id"] == cid)
+        with self._lock:
+            self._own(cid)
+            name = self._check_name(name, but=cid)
+            items = [{**c, "name": name} if c["id"] == cid else c for c in self.all()]
+            self._save(items)
+            return next(c for c in items if c["id"] == cid)
 
     def remove(self, cid: str):
-        self._own(cid)
-        self._save([c for c in self.all() if c["id"] != cid])
+        with self._lock:
+            self._own(cid)
+            self._save([c for c in self.all() if c["id"] != cid])
