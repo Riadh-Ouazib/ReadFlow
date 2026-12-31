@@ -126,6 +126,46 @@ def test_finish_scores_quiz_tlx_sus(tmp_path):
     assert "questionnaire" in events
 
 
+def test_workload_score_leaves_out_our_own_question(tmp_path):
+    """La question sur la gêne n'est pas posée en contrôle : la mettre dans la moyenne fausserait la comparaison."""
+    s, sent = make_session(tmp_path)
+    run(s.handle({"type": "finish", "tlx": {"mental": 40, "temporal": 20, "interruption": 90}}))
+    assert [m for m in sent if m["type"] == "summary"][0]["tlx_raw"] == 30
+    s.close()
+    q = [e for line in open(s.log_path) if (e := json.loads(line))["event"] == "questionnaire"][0]
+    assert q["tlx_raw"] == 30 and q["tlx"]["interruption"] == 90
+
+
+def test_duration_is_reading_time_only(tmp_path):
+    """Ni la calibration avant, ni les questionnaires après, ne comptent dans la durée de lecture."""
+    s, sent = make_session(tmp_path)
+    now = [s.clock()]
+    s.clock = lambda: now[0]
+
+    async def go():
+        now[0] += 60
+        await s.handle({"type": "reading_start"})
+        now[0] += 200
+        await s.handle({"type": "reading_end"})
+        now[0] += 300
+        await s.handle({"type": "finish"})
+    run(go())
+    assert [m for m in sent if m["type"] == "summary"][0]["duration_s"] == 200
+
+
+def test_warmup_starts_with_the_reading(tmp_path):
+    s, _ = make_session(tmp_path)
+    s.settings["warmup"] = 20
+    now = [s.clock() + 60]
+    s.clock = lambda: now[0]
+    run(s.handle({"type": "reading_start"}))
+    now[0] += 5
+    assert s._blocked_reason("s2", now[0]) == "echauffement"
+    now[0] += 60
+    run(s.handle({"type": "reading_start"}))            # un second message ne remet pas le compteur à zéro
+    assert s._blocked_reason("s2", now[0]) != "echauffement"
+
+
 def test_open_profile_edit_and_migration(tmp_path):
     (tmp_path / "old.json").write_text(json.dumps({"user": "old", "threshold": 0.8}))
     p = Profile("old", tmp_path)

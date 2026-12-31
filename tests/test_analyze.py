@@ -1,7 +1,7 @@
 """Outil d'analyse : les séances d'étude ne se mélangent pas à l'évaluation ; les révisions sont suivies."""
 import json
 
-from tools.analyze import analyze, by_situation, review_progress
+from tools.analyze import analyze, by_situation, paired, review_progress
 
 
 def write(path, events):
@@ -47,3 +47,25 @@ def test_help_is_counted_by_situation(tmp_path):
     assert by_situation([f]) == {"terme": {"offres": 1, "acceptees": 1, "efficaces": 1},
                                  "phrase": {"offres": 1, "acceptees": 1, "efficaces": 0},
                                  "lien": {"offres": 1, "acceptees": 0, "efficaces": 0}}
+
+
+def test_workload_is_the_five_nasa_items_even_in_old_logs(tmp_path):
+    """Les anciens journaux mettaient notre question sur la gêne dans la moyenne : on la recalcule."""
+    r = analyze(write(tmp_path / "a.jsonl", [
+        {"event": "start", "user": "u", "doc": "d", "mode": "adaptatif"},
+        {"event": "questionnaire", "tlx": {"mental": 40, "effort": 20, "interruption": 90}, "tlx_raw": 50}]))
+    assert (r["tlx"], r["gene"]) == (30, 90)
+
+
+def test_paired_difference_uses_each_reader_as_their_own_reference():
+    row = lambda who, cond, quiz, usage="evaluation": {"participant": who, "condition": cond, "quiz": quiz, "usage": usage}  # noqa: E731
+    rows = [row("P1", "adaptatif", 0.8), row("P1", "manuel", 0.6), row("P2", "adaptatif", 0.6), row("P2", "manuel", 0.6),
+            row("P3", "adaptatif", 0.9), row("P3", "manuel", 0.5),
+            row("P4", "adaptatif", 0.1), row("P5", "adaptatif", None), row("P5", "manuel", 0.5),   # paires incomplètes
+            row("P6", "adaptatif", 0.0, "cours"), row("P6", "manuel", 1.0, "cours")]                # hors évaluation
+    r = paired(rows, "quiz", "adaptatif", "manuel")
+    assert r["n"] == 3 and abs(r["diff"] - 0.2) < 1e-9
+    # écart-type des différences 0.2 ; t(2) = 4.303 : 0.2 ± 4.303 × 0.2 / √3
+    assert abs(r["low"] - (0.2 - 0.4969)) < 1e-3 and abs(r["high"] - (0.2 + 0.4969)) < 1e-3
+    assert abs(r["dz"] - 1.0) < 1e-9
+    assert paired(rows[:2], "quiz", "adaptatif", "manuel") is None      # une seule paire : pas d'intervalle

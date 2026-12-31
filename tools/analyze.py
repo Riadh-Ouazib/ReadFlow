@@ -9,7 +9,10 @@ Mesures (Paramythis et al. 2010 : on évalue chaque couche séparément) :
                     a lui-même marquées comme difficiles (étiquetage a posteriori)
   - décision      : offres, taux d'acceptation, refus, ignorées, demandes manuelles
   - aide          : aides efficaces (le lecteur repart sans revenir sur la phrase), notes 👍/👎
-  - effet global  : durée, score au quiz, NASA-TLX (charge), SUS (utilisabilité)
+  - effet global  : durée, score au quiz, NASA-TLX (charge), SUS (utilisabilité), gêne due au système
+
+Chaque participant lit dans les trois conditions : on compare chacun à lui-même (différence moyenne et
+intervalle à 95 %, fonction paired), pas les moyennes de deux groupes.
 
 Les moyennes par condition ne prennent que les séances d'évaluation (textes de démonstration). Les
 séances d'étude (cours) sont comptées à part, avec les réponses aux questions de révision.
@@ -30,7 +33,11 @@ COLUMNS = ["fichier", "participant", "document", "condition", "duree_s", "progre
            "efficaces", "inefficaces", "utile_oui", "utile_non",
            "precision", "rappel", "quiz", "tlx", "sus",
            "usage", "cours", "affichage", "regard", "marques", "latence_indice_ms", "non_vues",
-           "deux_boutons", "survols", "survols_acceptes"]
+           "deux_boutons", "survols", "survols_acceptes", "gene"]
+
+# Quantile à 97,5 % de la loi de Student, de 1 à 30 degrés de liberté (au-delà : 1,96)
+T975 = [12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160, 2.145, 2.131,
+        2.120, 2.110, 2.101, 2.093, 2.086, 2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048, 2.045, 2.042]
 
 
 def analyze(path: Path) -> dict | None:
@@ -45,6 +52,8 @@ def analyze(path: Path) -> dict | None:
     resp = [e["action"] for e in by["response"] if e.get("seen", True)]     # offre restée hors écran : à part
     latency = [e["latency_ms"] for e in by["hint_shown"] if e.get("latency_ms") is not None]
     q = by["questionnaire"][-1] if by["questionnaire"] else {}
+    # Moyenne recalculée : les anciens journaux y mettaient notre question sur la gêne, absente en contrôle.
+    nasa = [v for k, v in (q.get("tlx") or {}).items() if k != "interruption"]
     offered = set(q.get("offered_sentences", [])) or {e["target"]["sent_id"] for e in by["offer"]}
     labels = set(q.get("difficult_sentences", []))
     hits = len(offered & labels)
@@ -73,7 +82,8 @@ def analyze(path: Path) -> dict | None:
         "utile_non": sum(1 for e in by["rating"] if e.get("useful") is False),
         "precision": ratio(hits, len(offered)) if labels else None,
         "rappel": ratio(hits, len(labels)) if labels else None,
-        "quiz": q.get("quiz_score"), "tlx": q.get("tlx_raw"), "sus": q.get("sus_score"),
+        "quiz": q.get("quiz_score"), "sus": q.get("sus_score"),
+        "tlx": round(statistics.mean(nasa), 1) if nasa else None, "gene": (q.get("tlx") or {}).get("interruption"),
         "usage": start.get("usage", "evaluation"), "cours": start.get("course"),
         "affichage": start.get("display", "texte"), "regard": start.get("gaze_source"),
         "marques": sum(1 if e["on"] else -1 for e in by["mark"]),
@@ -83,6 +93,23 @@ def analyze(path: Path) -> dict | None:
         "survols": len(skim := [e["action"] for e in by["prompt_response"] if e["kind"] == "survol"]),
         "survols_acceptes": skim.count("accept"),
     }
+
+
+def paired(rows, column: str, a: str, b: str) -> dict | None:
+    """Condition a moins condition b, chaque participant comparé à lui-même : différence moyenne (diff),
+    intervalle de Student à 95 % (low, high), taille d'effet dz = moyenne / écart-type des différences.
+    Un participant à qui il manque une des deux valeurs ne compte pas. None avec moins de deux paires."""
+    values = defaultdict(list)
+    for r in rows:
+        if r["usage"] == "evaluation" and r[column] is not None:
+            values[r["participant"], r["condition"]].append(r[column])
+    diffs = [statistics.mean(values[who, a]) - statistics.mean(values[who, b])
+             for who in sorted({who for who, _ in values}) if (who, a) in values and (who, b) in values]
+    if len(diffs) < 2:
+        return None
+    mean, sd = statistics.mean(diffs), statistics.stdev(diffs)
+    half = (T975[len(diffs) - 2] if len(diffs) <= 31 else 1.96) * sd / len(diffs) ** 0.5
+    return {"n": len(diffs), "diff": mean, "low": mean - half, "high": mean + half, "dz": mean / sd if sd else None}
 
 
 def by_situation(paths) -> dict[str, dict[str, int]]:
@@ -145,10 +172,18 @@ def main():
         if not rs:
             continue
         parts = []
-        for c in ("duree_s", "offres", "taux_accept", "manuelles", "precision", "rappel", "quiz", "tlx", "sus"):
+        for c in ("duree_s", "offres", "taux_accept", "manuelles", "precision", "rappel", "quiz", "tlx", "sus", "gene"):
             vals = [r[c] for r in rs if r[c] is not None]
             parts.append(f"{c}={statistics.mean(vals):.2f}" if vals else f"{c}=-")
         print(f"  {cond:10} (n={len(rs)}) " + "  ".join(parts))
+
+    compared = [(a_, b_, c, d) for a_, b_ in (("adaptatif", "manuel"), ("adaptatif", "controle"), ("manuel", "controle"))
+                for c in ("quiz", "tlx", "duree_s", "sus", "gene") if (d := paired(rows, c, a_, b_))]
+    if compared:
+        print("\nChaque participant comparé à lui-même (différence moyenne [intervalle à 95 %]) :")
+    for a_, b_, c, d in compared:
+        size = "" if d["dz"] is None else f"  dz={d['dz']:+.2f}"
+        print(f"  {a_} - {b_}, {c:8} {d['diff']:+.2f} [{d['low']:+.2f} ; {d['high']:+.2f}]{size}  (n={d['n']})")
 
     situations = by_situation(sorted(Path(a.logs).glob("*.jsonl")))
     if situations:

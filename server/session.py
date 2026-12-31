@@ -98,7 +98,9 @@ class Session:
         self.pending: dict | None = None      # difficulté détectée, offre en attente
         self._blocked_logged: set = set()      # (phrase, raison) déjà journalisés
         self.watch: list[dict] = []           # aides acceptées dont on suit l'effet
-        self.t_start = clock()
+        self.t_start = clock()                # remis à l'heure quand la lecture commence vraiment (on_reading_start)
+        self.t_end: float | None = None
+        self._started = False
         self.finished = False
         self.page: int | None = None          # diapo affichée (mode diapos)
         self.debug = debug
@@ -338,6 +340,19 @@ class Session:
             return
         n = self._save_points([k for k in msg.get("keep") or [] if isinstance(k, str)])
         await self.send({"type": "points_saved", "count": n})
+
+    async def on_reading_start(self, msg: dict):
+        """La lecture commence (après la calibration) : l'échauffement et la durée se comptent d'ici."""
+        if not self._started:
+            self._started = True
+            self.t_start = self.pacing.reading_since = self.clock()
+            self.log("reading_start")
+
+    async def on_reading_end(self, msg: dict):
+        """« Terminer la lecture » : les questionnaires qui suivent ne comptent pas dans la durée."""
+        if self.t_end is None:
+            self.t_end = self.clock()
+            self.log("reading_end")
 
     async def on_calibration(self, msg: dict):
         self.log("calibration", **{k: v for k, v in msg.items() if k not in ("type", "text")})
@@ -705,7 +720,9 @@ class Session:
         correct = sum(1 for q, a in zip(self.quiz, answers) if a == q["answer"])
         score = correct / len(self.quiz) if self.quiz else None
         tlx = msg.get("tlx") or {}
-        tlx_raw = round(sum(tlx.values()) / len(tlx), 1) if tlx else None
+        # Score brut du NASA-TLX sans « interruption » : cette question est la nôtre, et n'est pas posée en contrôle.
+        nasa = [v for k, v in tlx.items() if k != "interruption"]
+        tlx_raw = round(sum(nasa) / len(nasa), 1) if nasa else None
         sus = msg.get("sus") or []
         sus_score = None
         if len(sus) == 10 and all(isinstance(v, int) for v in sus):
@@ -715,7 +732,7 @@ class Session:
         self._learn_labels(labels)
         offered = sorted({o["sid"] for o in self.offers.values()
                           if o.get("outcome") != "manual" and "sid" in o})
-        duration = round(self.clock() - self.t_start, 1)
+        duration = round((self.t_end or self.clock()) - self.t_start, 1)
         self.log("questionnaire", quiz_answers=answers, quiz_score=score, tlx=tlx, tlx_raw=tlx_raw,
                  sus=sus, sus_score=sus_score, difficult_sentences=labels, offered_sentences=offered,
                  duration_s=duration)

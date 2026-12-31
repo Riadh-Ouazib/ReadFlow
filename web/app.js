@@ -99,6 +99,7 @@ async function begin(opts) {
 
   if (opts.calib) await runCalibration();
   reading = true;
+  send({ type: "reading_start" });
 }
 
 // Retour au cours : on recharge la page, la séance suivante repart de zéro.
@@ -833,6 +834,7 @@ $("finish").onclick = () => {
     $("flow-body").innerHTML = "<h2>Fin de la séance…</h2>";
     return send({ type: "finish", ...answers });
   }
+  send({ type: "reading_end" });
   // étiquetage a posteriori : vérité terrain pour mesurer la détection
   document.body.classList.add("labelling");
   $("label-banner").hidden = false;
@@ -867,8 +869,18 @@ function renderStep() {
   steps[stepIdx]();
   window.scrollTo(0, 0);
 }
+// Une réponse oubliée fait perdre tout le score SUS : on prévient une fois par écran, sans bloquer.
+let warned = -1;
+const missing = () => [[renderQuiz, answers.quiz], [renderSUS, answers.sus]]
+  .filter(([step]) => step === steps[stepIdx]).flatMap(([, given]) => given).filter(v => v === null).length;
 $("flow-next").onclick = () => {
   collectStep();
+  const n = missing();
+  if (n && warned !== stepIdx) {
+    warned = stepIdx;
+    return toast(`Il reste ${n} question${n > 1 ? "s" : ""} sans réponse. Vous pouvez les compléter, ou cliquer encore pour continuer.`, 7000);
+  }
+  $("toast").hidden = true;
   if (stepIdx < steps.length - 1) { stepIdx++; renderStep(); return; }
   $("flow-next").hidden = true;
   $("flow-body").innerHTML = `<h2>Envoi…</h2>`;
